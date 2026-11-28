@@ -192,6 +192,13 @@ were on Hive and missing from gossip).
     the start, the podping in the watcher `sig_status: VALID` about 4 s after the send, a clean
     `ZMQ thread: shutdown signal received.` exit 0 on idle, and after a restart a burst of 3
     IRIs in one batch with `seq` 1, VALID. The container with the gate alone used 12.6 MiB.
+  - **Production runs on demand since 2026-11-28 19:45 UTC** (`GOSSIP_MODE=on-demand` on
+    Railway, Chad's choice of option B2). First production podping, for
+    `chadf-musicl-playlists/docs/HGH-music-playlist.xml` (medium `musicL`, which the consumer
+    ignores): request 19:45:54, Hive write 19:46:05 (hivepinger's queue), writer started, first
+    neighbor 0.2 s later and 5 within seconds, gossip copy signed 19:46:08, in the ChadF watcher
+    as `0f9516b8…` seq 1 `VALID`; `writer stopped (idle 120s) after 123s, … exit code 0`.
+    To go back: `GOSSIP_MODE=always` on Railway.
 - **Memory:** about 70–130 MB (the podping.cloud writers' figure). The writer's own memwatch
   re-execs it in place if iroh leaks; that is not a container exit.
 - **Logs:** `[gossip] enabled|disabled: …`, then the writer's own startup block (`Sender pubkey`,
