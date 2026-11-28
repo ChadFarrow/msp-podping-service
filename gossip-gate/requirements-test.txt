@@ -1,0 +1,5 @@
+# What the gossip-gate tests need, for checks.sh and CI. The version is the one
+# that the uv.lock of brianoflondon/podping-hivepinger v1.4.1 locks, so the
+# tests use the pyzmq that production runs. Bump it with the hivepinger pin.
+#   python3 -m venv .venv && .venv/bin/pip install -r gossip-gate/requirements-test.txt
+pyzmq==27.1.0

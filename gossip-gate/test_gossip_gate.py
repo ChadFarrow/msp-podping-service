@@ -61,7 +61,11 @@ class GateTest(unittest.TestCase):
             # As entrypoint.sh starts it: a background job of a bash script,
             # which bash starts with SIGINT ignored.
             cmd = ["bash", "-c", '( "$@" ) & wait', "bash", *cmd]
-        self.gate = subprocess.Popen(cmd, env=e, stdout=self.gate_out, stderr=subprocess.STDOUT)
+        # Under bash, the gate is a grandchild, so the wrapper leads its own
+        # process group and kill_all stops the whole group.
+        self.under_bash = under_bash
+        self.gate = subprocess.Popen(cmd, env=e, stdout=self.gate_out, stderr=subprocess.STDOUT,
+                                     start_new_session=under_bash)
         self.addCleanup(self.kill_all)
         wait_for(lambda: "listening on" in self.gate_text(), what="gate start")
         # The same socket set-up as hivepinger's GossipClient.
@@ -73,7 +77,15 @@ class GateTest(unittest.TestCase):
         self.addCleanup(self.ctx.destroy, 0)
 
     def kill_all(self):
-        if self.gate.poll() is None:
+        if self.under_bash:
+            # A kill of the bash wrapper alone left its gate running after the
+            # tests: one stray gossip_gate.py per run (found 2026-11-28).
+            try:
+                os.killpg(self.gate.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.gate.wait()
+        elif self.gate.poll() is None:
             self.gate.kill()
             self.gate.wait()
         for pid in self.writer_pids():
