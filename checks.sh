@@ -254,7 +254,10 @@ routes.slice(0, -1).forEach((r, i) => {
     health = true;
     if (!proxiesToHivepinger(r)) errors.push(`route ${i} (/health) does not proxy to 127.0.0.1:8000`);
   } else if (m !== JSON.stringify([{ header: { Authorization: [`Bearer ${secret}`] } }])) {
-    errors.push(`route ${i} does not require the bearer token: match ${m}`);
+    // A site-wide directive (encode, header) adapts to a route with no match too.
+    // This check fails it on purpose: change this file on main first.
+    errors.push(`route ${i} does not require the bearer token: match ${m}, handlers ${(r.handle || []).map((h) => h.handler).join(",")}`
+      + (m === "[]" ? " (a site-wide directive such as encode also adapts to a route with no match; if it is wanted, change checks.sh on main first)" : ""));
   }
 });
 if (!health) errors.push("no /health route");
