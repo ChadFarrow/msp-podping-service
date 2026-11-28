@@ -17,31 +17,36 @@
 #                   package-lock.json; a Python with pyzmq (.venv/bin/python, else
 #                   python3); caddy on PATH. A missing piece FAILS with the command
 #                   that fixes it: no check is skipped because a tool is missing.
-#   2. consumer     tsc, then node --test on the compiled tests (refresh-target,
+#   2. net          Only where the network is blocked (below): a DNS lookup of
+#                   example.com must fail, a connect to 192.0.2.1 (TEST-NET-1,
+#                   never routed) must get EPERM, and a connect to a server on
+#                   127.0.0.1 must work. So a sandbox that stops blocking fails
+#                   here instead of letting a test reach the internet unseen.
+#   3. consumer     tsc, then node --test on the compiled tests (refresh-target,
 #                   the User-Agent scan), in a copy in a temp folder: the tests read
 #                   package.json and src/ through __dirname/.., and a stale
 #                   consumer/dist/*.test.js in the worktree would run too.
-#   3. viewer-types tsc --noEmit on viewer/src (its tsconfig leaves out *.test.ts;
+#   4. viewer-types tsc --noEmit on viewer/src (its tsconfig leaves out *.test.ts;
 #                   vitest does not typecheck, so the tests' types are unchecked).
-#   4. viewer-test  vitest run. db.test.ts and most of backfill.test.ts need
+#   5. viewer-test  vitest run. db.test.ts and most of backfill.test.ts need
 #                   Postgres and skip without TEST_DATABASE_URL, which this file
 #                   unsets. The step lists each skipped test, and FAILS on a skip in
 #                   a file that does not read TEST_DATABASE_URL.
-#   5. viewer-ui    tsc --noEmit and vite build into a temp folder: viewer/Dockerfile
+#   6. viewer-ui    tsc --noEmit and vite build into a temp folder: viewer/Dockerfile
 #                   builds the UI on every deploy.
-#   6. gossip-gate  the unittest suite of gossip_gate.py, over real ZMQ sockets on
+#   7. gossip-gate  the unittest suite of gossip_gate.py, over real ZMQ sockets on
 #                   127.0.0.1 with fake_writer.py. FAILS when no test ran, and on
 #                   any skip but the Linux-only PR_SET_PDEATHSIG test on a host that
 #                   is not Linux.
-#   7. caddy        Caddyfile.template rendered with entrypoint.sh's sed (a test port
+#   8. caddy        Caddyfile.template rendered with entrypoint.sh's sed (a test port
 #                   and secret), no __PLACEHOLDER__ left, caddy validate, and in the
 #                   caddy adapt JSON: /health proxies to hivepinger, every other route
 #                   needs the exact bearer header, and the last route answers 401.
-#   8. shell        bash -n on entrypoint.sh and on the branch's own checks.sh.
-#   9. dockerfiles  Dockerfile and viewer/Dockerfile: every FROM names a tag or a
+#   9. shell        bash -n on entrypoint.sh and on the branch's own checks.sh.
+#  10. dockerfiles  Dockerfile and viewer/Dockerfile: every FROM names a tag or a
 #                   digest and not :latest; every COPY source (not --from) is in
 #                   its build context.
-# Steps 2-9 all run even when one fails, so one gate round shows every failure.
+# Steps 2-10 all run even when one fails, so one gate round shows every failure.
 #
 # What it leaves out (each is named again in the PR that added this file):
 #   - the Postgres suites: they need a database (the viewer-test step lists them).
@@ -53,10 +58,15 @@
 #     Podcast Index, Railway: network or secrets. npm audit: deps-check.mjs runs it.
 #
 # No network: on macOS every step runs under `sandbox-exec` with outbound
-# traffic denied except to localhost, so a check that starts to reach the
-# internet FAILS here instead of passing on a good day. Elsewhere (the Linux
-# sandbox, CI), or when sandbox-exec refuses to start (a shell that is already
-# sandboxed), the steps run as they are, and the summary says so.
+# traffic denied except to localhost, and DNS denied too (the mDNSResponder
+# socket: getaddrinfo goes through it, not through an IP rule, so an IP rule
+# alone lets every lookup out). So a check that starts to reach the internet,
+# or only to look a name up, FAILS here instead of passing on a good day. The
+# tests need neither: they reach only 127.0.0.1 and get fetch injected.
+# "localhost" still resolves under the block (from /etc/hosts, to ::1).
+# Elsewhere (the Linux sandbox, CI), or when sandbox-exec refuses to start (a
+# shell that is already sandboxed), the steps run as they are, the net step
+# does not run, and the summary says so.
 #
 # Exit 0: every step passed. Exit 1: a step failed, or the folder is not ready.
 
@@ -78,18 +88,24 @@ if [ ! -f entrypoint.sh ] || [ ! -f Caddyfile.template ] || ! grep -q '"name": "
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/podping-checks.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "${tmp:?}"' EXIT
 
-NO_NET='(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))'
+# The mDNSResponder rule must come first: with it last, the localhost allow
+# stops matching and every test server on 127.0.0.1 gets EPERM (measured
+# 2026-11-28 on macOS 27, stablekraft-app checks.sh).
+NO_NET='(version 1)(allow default)(deny network-outbound (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))'
 if [ "$(uname -s)" = Darwin ] && [ -x /usr/bin/sandbox-exec ] && /usr/bin/sandbox-exec -p "$NO_NET" /usr/bin/true 2>/dev/null; then
-  net="blocked (sandbox-exec, localhost only)"
+  net="blocked (sandbox-exec: localhost only, no DNS)"
+  blocked=1
   run() { /usr/bin/sandbox-exec -p "$NO_NET" "$@"; }
 elif [ "$(uname -s)" = Darwin ]; then
   # A process already inside a sandbox cannot start another one.
   net="NOT blocked: sandbox-exec is missing or refused (already sandboxed?)"
+  blocked=0
   run() { "$@"; }
 else
   net="NOT blocked on $(uname -s): no sandbox-exec"
+  blocked=0
   run() { "$@"; }
 fi
 
@@ -164,6 +180,36 @@ for (const dir of process.argv.slice(2)) {
 }
 console.log(`Node ${process.version}.`);
 process.exit(failed ? 1 : 0);
+JS
+
+# The network block, tested from inside it. 192.0.2.1 is TEST-NET-1 (RFC 5737):
+# no host answers there, so even a sandbox that leaks reaches nobody.
+cat >"$tmp/net.js" <<'JS'
+const dns = require("node:dns");
+const net = require("node:net");
+const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r("no answer in 5 s"), ms).unref())]);
+const connect = (host, port) => new Promise((r) => {
+  const s = net.connect({ host, port });
+  s.on("connect", () => { s.destroy(); r("connected"); });
+  s.on("error", (e) => r(`error ${e.code}`));
+});
+(async () => {
+  const errors = [];
+  const look = await within(new Promise((r) => dns.lookup("example.com", (e, a) => r(e ? `error ${e.code}` : `resolved to ${a}`))), 5000);
+  console.log(`dns.lookup("example.com"): ${look}`);
+  if (!look.startsWith("error")) errors.push("DNS answered inside the sandbox: DNS is not blocked.");
+  const out = await within(connect("192.0.2.1", 443), 5000);
+  console.log(`connect 192.0.2.1:443: ${out}`);
+  if (out !== "error EPERM") errors.push("A connect to an internet address did not get EPERM: outbound traffic is not blocked.");
+  const srv = net.createServer((s) => s.end());
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const local = await within(connect("127.0.0.1", srv.address().port), 5000);
+  srv.close();
+  console.log(`connect 127.0.0.1 (a local server): ${local}`);
+  if (local !== "connected") errors.push("localhost is blocked too: fix the sandbox profile (the mDNSResponder rule must come first).");
+  if (errors.length) { for (const e of errors) console.error(e); process.exit(1); }
+  console.log("The sandbox blocks DNS and outbound traffic, and lets localhost through.");
+})();
 JS
 
 cat >"$tmp/deps.sh" <<'SH'
@@ -308,6 +354,8 @@ if [ "${results[0]}" != PASS ]; then
   summary
   exit 1
 fi
+
+[ "$blocked" = 1 ] && step net node "$tmp/net.js"
 
 step consumer bash -c '
   set -e
