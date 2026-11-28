@@ -1,0 +1,72 @@
+# Runs checks.sh, the review gate's checks (vibe-kit skill review-gate), on every
+# PR to main and to ui-batch.
+#
+# Railway builds and deploys both services after each merge to main and posts no
+# check on a PR, so before this nothing ran the tests of a PR. The push guard also
+# keeps the box for an agent's own merge when the default branch has checks and
+# the PR has none (it did for #12). The gate merges a UI PR into ui-batch, so PRs
+# to that branch need the check too.
+#
+# No secrets: the job reads none, and its token can only read the repo. The steps
+# before checks.sh download what it needs (npm, pyzmq, Caddy); checks.sh itself
+# reaches no network service.
+name: Checks
+
+on:
+  pull_request:
+    branches: [main, ui-batch]
+
+permissions:
+  contents: read
+
+# A new push to a PR makes the previous run irrelevant.
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            consumer/package-lock.json
+            viewer/package-lock.json
+            viewer/ui/package-lock.json
+
+      # hivepinger 1.4.1 requires Python >= 3.13.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - name: Install the Node packages
+        run: |
+          (cd consumer && npm ci --no-audit --no-fund)
+          (cd viewer && npm ci --no-audit --no-fund)
+          (cd viewer/ui && npm ci --no-audit --no-fund)
+
+      - name: Install pyzmq for the gossip-gate tests
+        run: python -m venv .venv && .venv/bin/pip install --disable-pip-version-check -r gossip-gate/requirements-test.txt
+
+      # The Caddy version that the Dockerfile pins, checked with its SHA-256.
+      - name: Install Caddy
+        run: |
+          v=$(sed -n 's/^ARG CADDY_VERSION=//p' Dockerfile)
+          sum=$(sed -n 's/^ARG CADDY_SHA256=//p' Dockerfile)
+          curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v${v}/caddy_${v}_linux_amd64.tar.gz" -o "$RUNNER_TEMP/caddy.tgz"
+          echo "${sum}  $RUNNER_TEMP/caddy.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/caddy.tgz" -C "$RUNNER_TEMP/bin" caddy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: checks.sh
+        run: bash checks.sh

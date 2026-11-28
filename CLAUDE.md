@@ -44,10 +44,15 @@ The first three run in the background under a single bash entrypoint; `wait -n` 
 
 ```
 .
+├── .github/workflows/
+│   ├── checks.yml          # runs checks.sh on every PR to main and ui-batch
+│   └── viewer-health.yml   # scheduled GET of the viewer's /health (RUNNING.md)
+├── checks.sh               # the review gate's checks (see *Review gate*)
 ├── Dockerfile              # Layers Caddy + Node + consumer + gossip-writer onto the hivepinger base image
 ├── entrypoint.sh           # Renders Caddyfile from template, supervises the processes
 ├── gossip-gate/            # GOSSIP_MODE=on-demand: starts gossip-writer per podping, stops it when idle
 │   ├── gossip_gate.py      # copied into the image as /gossip-gate/gossip_gate.py
+│   ├── requirements-test.txt # pyzmq for the tests, the version hivepinger 1.4.1 locks
 │   └── test_gossip_gate.py # + fake_writer.py; run: python3 -m unittest discover -s gossip-gate
 ├── Caddyfile.template      # Caddy config with __PORT__ and __PODPING_SHARED_SECRET__ placeholders
 ├── compose.yml             # Local-dev wrapper around the Dockerfile
@@ -312,11 +317,61 @@ If MSP still has the old token during the redeploy window, its podping calls wil
 
 ## Git Workflow
 
-- Main branch: `main` (single branch, no PR workflow for this infra repo)
-- Commits directly to `main` are fine — Railway watches `main` and auto-deploys on push
-- Commit style: imperative tense, include `Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>` for Claude-assisted commits
+- Main branch: `main`. Railway watches it: every push to `main` deploys **both** services (the pusher/consumer in project `podping` and the viewer in project `pp.musicsideproject.com`), a docs-only push too.
+- Work goes through a PR from a feature branch. `.github/workflows/checks.yml` runs `checks.sh` on each PR to `main` or `ui-batch`, and an agent merges its own PR only after the review gate says APPROVE (see *Review gate*).
+- Commit style: imperative tense, ending with the `Co-Authored-By:` line that Claude Code gives for Claude-assisted commits
 - Do not commit the bearer token or posting key; they live only on Railway
-- `consumer/dist/` and `consumer/node_modules/` are gitignored — never commit either
+- `dist/` and `node_modules/` of `consumer/`, `viewer/` and `viewer/ui/`, and the root `.venv/`, are gitignored — never commit them
+
+## Review gate
+
+**`checks.sh` gates every agent merge** (vibe-kit skill `review-gate`; the gate runs the copy on `main`). Nine steps, network blocked on macOS, about 20 s (the gossip-gate suite takes 14 s): `node_modules` of `consumer/`, `viewer/` and `viewer/ui/` against their lockfiles, plus a Python with pyzmq and `caddy` on PATH (a missing piece fails with the fix; no step is skipped for a missing tool); the consumer's `tsc` and `node --test`; the viewer's `tsc --noEmit` and `vitest run`; the UI's `tsc --noEmit` and `vite build` into a temp folder; the gossip-gate unittest suite; `Caddyfile.template` rendered with `entrypoint.sh`'s sed, `caddy validate`, and in the `caddy adapt` JSON: `/health` open, every other route behind the exact bearer header, a catch-all 401 last; `bash -n` on `entrypoint.sh` and `checks.sh`; the `FROM` pins and `COPY` sources of both Dockerfiles. It unsets `TEST_DATABASE_URL`, the `PODCASTINDEX_*`, `HIVE_*`, `GOSSIP_*` and other service variables first.
+
+It leaves out the Postgres suites (`viewer/src/db.test.ts` and one test of `backfill.test.ts` skip without `TEST_DATABASE_URL`; the step lists each skipped test and fails on any other skip), `docker build`, hadolint and shellcheck (not installed), and everything that needs Hive, gossip, stablekraft-app, Podcast Index or Railway. On macOS the `PR_SET_PDEATHSIG` test skips (Linux only). `checks.yml` runs the same file on Linux, where that test runs, with the Caddy version that the Dockerfile pins (the Mac mini had 2.10.0 on 2026-11-28).
+
+A new worktree needs this once, before the first run (it downloads, so `checks.sh` never does it):
+
+```bash
+(cd consumer && npm ci) && (cd viewer && npm ci) && (cd viewer/ui && npm ci)
+python3 -m venv .venv && .venv/bin/pip install -r gossip-gate/requirements-test.txt
+# and caddy on PATH (macOS: brew install caddy)
+```
+
+**Every merge to `main` deploys both Railway services**, so a deploy change is on the approver's escalate list. Of this repo's files, the route's `deploy` flag catches only the two `Dockerfile`s and `.github/workflows/`. Treat these as deploy changes too: `entrypoint.sh`, `Caddyfile.template`, `gossip-gate/gossip_gate.py` (copied into the image), `viewer/.dockerignore`, `viewer/src/schema.sql` (applied at the viewer's start; flag `schema`), and any change that needs a Railway variable or setting. A merge with no app change still restarts both services.
+
+`route.mjs` reads this block from `main` only, on top of vibe-kit's path-word defaults. The defaults already send `viewer/src/api.ts`, `viewer/ui/src/api.ts`, every `*podping*` and `*feed*` path (`consumer/src/check-podping.ts`, `resolve-feed.ts`, `viewer/src/podping.ts`, also the plans in `docs/superpowers/`), both Dockerfiles, `.github/workflows/` and the lockfiles to security, and every file under `viewer/ui/` (the folder name `ui`) to ui and ux. `notUi` takes the UI's build config and its fetch layer out of that, so a change there does not wait in `ui-batch`. `ui`/`ux` send a PR to `ui-batch`, so keep them narrow.
+
+The block adds the security paths that no default word catches: the Caddy bearer gate (`Caddyfile.template`); `entrypoint.sh` (the env check that logs lengths only, the `GOSSIP_SIGNING_KEY` file, the supervision; hivepinger reads `HIVE_ACCOUNT_NAME` and `HIVE_POSTING_KEY` from the environment it starts); the env names of local dev (`compose.yml`); `gossip-gate/**` (it starts the signing writer); `consumer/src/**` (the unauthenticated forward to stablekraft-app); `viewer/src/**` (the Podcast Index key and the sha1 auth in `pi.ts` and `config.ts`, the SQL in `db.ts`, the public search and SSE API, the static files); `PodpingRow.tsx` (it renders on-chain IRIs as `href`); `viewer/ui/index.html`; every `.gitignore` and `.dockerignore` (what stays out of git and out of the image); and `checks.sh` (the network block and the env scrub). A Podcast Index key or secret in a diff is a finding whatever its pair; the key of the current pair starts with `BHCP6U` (name only those 6 characters). Its variables are `PODCASTINDEX_API_KEY` and `PODCASTINDEX_API_SECRET`.
+
+```review-routes
+{
+  "security": [
+    "Caddyfile.template",
+    "entrypoint.sh",
+    "compose.yml",
+    "checks.sh",
+    ".gitignore",
+    ".dockerignore",
+    "gossip-gate/**",
+    "consumer/src/**",
+    "viewer/src/**",
+    "viewer/ui/index.html",
+    "viewer/ui/src/components/PodpingRow.tsx"
+  ],
+  "notUi": [
+    "viewer/ui/{package.json,package-lock.json,tsconfig.json,vite.config.ts,.gitignore}",
+    "viewer/ui/src/{api.ts,vite-env.d.ts}"
+  ]
+}
+```
+
+**Hot spots: a fixed bug that came back.** A diff that touches one keeps its pin, or adds one where there is none.
+- Podcast Index answers sorted into the wrong bucket, so the enrichment queue stalls or caches a wrong "not found": 0d927e0 (a rate limit cached as not found), 37a5648 (no fetch timeout, the enricher hung), 3842ab7 (no backoff when PI throttles), #12 (a "no such feed" answer stored nothing: no feed was stored from 2026-09-30 to 2026-11-28, while four such feeds held the head of the queue). Pins: `viewer/src/pi.test.ts`, `viewer/src/enricher.test.ts`; the queue query's `not_found` skip is pinned only in `db.test.ts`, which needs Postgres, so `checks.sh` does not run it.
+- The viewer process dies or stops moving with nothing to say so: e4a1acc (a DB blip), #7 (a dropped connection killed the process; down 2026-10-10 to 2026-10-23), #4 (`/health` and the collector's resume read the whole table). Pins: `viewer/src/db.connection.test.ts`, `viewer/src/health.test.ts`, and `viewer-health.yml` in production.
+- One child of `entrypoint.sh` exits and `wait -n` takes the pusher down: db49760 (the consumer exited on a missing env var, a restart loop), then the gossip loop in #8 and #13 (`set +e`, never exits). No pin: `checks.sh` only parses `entrypoint.sh`. Check by reading that each new child idles or loops instead of exiting.
+- A hivepinger bump changes its CLI: aad108c (module path), 1abd1de (`serve` dropped in 1.4.1). No pin offline: the next deploy shows it.
+
+**UI job screenshots** (`UI: yes`): serve the UI with the production API behind the dev proxy (GET and SSE only): `cd viewer/ui && VITE_API_TARGET=https://pp.musicsideproject.com ./node_modules/.bin/vite --host 127.0.0.1 --port <5100–5199> --strictPort` (sandbox: 4000–4099). Then follow step 3 of the skill. Stop the server after.
 
 ## Local Development
 
