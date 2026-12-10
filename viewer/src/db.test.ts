@@ -62,13 +62,13 @@ d('Db', () => {
 
   it('tracks and enriches feeds', async () => {
     await db.insertPodping(rec({ iris: ['https://enrich/me.xml'] }));
-    const pending = await db.irisNeedingEnrichment(50);
+    const pending = (await db.irisNeedingEnrichment(50)).iris;
     expect(pending).toContain('https://enrich/me.xml');
     await db.upsertFeed('https://enrich/me.xml', { piFeedId: 7, title: 'T', author: 'A', image: 'I', medium: 'music' });
     const feed = await db.getFeed('https://enrich/me.xml');
     expect(feed?.title).toBe('T');
     expect(feed?.piFeedId).toBe(7); // BIGINT coerced to number, not "7"
-    const stillPending = await db.irisNeedingEnrichment(50);
+    const stillPending = (await db.irisNeedingEnrichment(50)).iris;
     expect(stillPending).not.toContain('https://enrich/me.xml');
   });
 
@@ -80,24 +80,44 @@ d('Db', () => {
     await db.insertPodping(rec({ iris: bad }));
     await db.insertPodping(rec({ iris: ['https://nf/next.xml'] }));
     for (const iri of bad) await db.upsertFeed(iri, null);
-    const pending = await db.irisNeedingEnrichment(50);
+    const pending = (await db.irisNeedingEnrichment(50)).iris;
     for (const iri of bad) expect(pending).not.toContain(iri);
     expect(pending).toContain('https://nf/next.xml');
+  });
+
+  it('drained: true only when the query returns fewer rows than it asked for', async () => {
+    // The enricher sleeps long on drained (2026-12-10: a 1 s re-query of a drained queue
+    // held pp_database at about 0.44 vCPU). One often-pinged feed fills the overfetch
+    // (limit * 5 rows) with copies: few distinct feeds, but the queue is NOT drained.
+    const pool = new Pool({ connectionString: url });
+    await pool.query('TRUNCATE podpings, podping_iris, feeds RESTART IDENTITY CASCADE');
+    await pool.end();
+    for (let i = 0; i < 10; i++) await db.insertPodping(rec({ iris: ['https://dr/hot.xml'] }));
+    await db.insertPodping(rec({ iris: ['https://dr/behind.xml'] }));
+    const full = await db.irisNeedingEnrichment(1); // asks for 5 rows, 11 wait
+    expect(full.iris.length).toBe(1);
+    expect(full.drained).toBe(false);
+    const all = await db.irisNeedingEnrichment(4); // asks for 20 rows, 11 wait
+    expect(all.iris.sort()).toEqual(['https://dr/behind.xml', 'https://dr/hot.xml']);
+    expect(all.drained).toBe(true);
+    await db.upsertFeed('https://dr/hot.xml', null);
+    await db.upsertFeed('https://dr/behind.xml', null);
+    expect(await db.irisNeedingEnrichment(4)).toEqual({ iris: [], drained: true });
   });
 
   it('re-checks a not_found feed once the recheck window has passed', async () => {
     const iri = 'https://nf/later.xml';
     await db.insertPodping(rec({ iris: [iri] }));
     await db.upsertFeed(iri, null);
-    expect(await db.irisNeedingEnrichment(50, 7)).not.toContain(iri);
+    expect((await db.irisNeedingEnrichment(50, 7)).iris).not.toContain(iri);
     // Podcast Index may index the feed later: after the window it is pending again.
     const pool = new Pool({ connectionString: url });
     await pool.query(`UPDATE feeds SET last_checked = now() - interval '8 days' WHERE iri = $1`, [iri]);
     await pool.end();
-    expect(await db.irisNeedingEnrichment(50, 7)).toContain(iri);
+    expect((await db.irisNeedingEnrichment(50, 7)).iris).toContain(iri);
     // A successful re-check resolves it and removes it from the queue for good.
     await db.upsertFeed(iri, { piFeedId: 1, title: 'T', author: null, image: null, medium: 'music' });
-    expect(await db.irisNeedingEnrichment(50, 0)).not.toContain(iri);
+    expect((await db.irisNeedingEnrichment(50, 0)).iris).not.toContain(iri);
   });
 
   it('liveFeeds: newest live/liveEnd podping per feed decides, inside the window', async () => {

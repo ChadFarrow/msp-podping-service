@@ -98,6 +98,13 @@ in `viewer/README.md`; the load-bearing gotchas:
   that stays pending comes first on every tick: no feed was stored after 2026-09-30, and on
   2026-11-28 four such feeds held the head of the queue. A 429, 5xx, network error or 401/403 stores nothing. Table:
   `viewer/README.md`, *Feed enrichment*.
+- **Enricher pace on a drained queue:** the queue query cannot stop at its `LIMIT` when fewer
+  feeds wait than it asks for (`ENRICH_BATCH` × 5 rows), so it scans all of `podping_iris`.
+  `irisNeedingEnrichment` returns `drained` (fewer rows than asked), and the enricher then
+  waits `ENRICH_IDLE_MS` (default 60 s) instead of `ENRICH_INTERVAL_MS` (default 1 s). From
+  2026-11-28 to 2026-12-10 it re-ran the full scan every second: `pp_database` went from 0.001
+  to about 0.44 vCPU (about $8 a month). Decide "drained" on the rows, never on the number of
+  distinct feeds: one often-pinged feed can fill the overfetch while a backlog waits.
 - **Connection budget:** the running server's pool is capped by `PG_POOL_MAX` (default 10).
   The one-shot `viewer/src/backfill.ts` opens its **own** pool of up to 10, so backfilling
   against prod while the server is live needs ~20 connections and can trip *"too many
@@ -366,6 +373,7 @@ The block adds the security paths that no default word catches: the Caddy bearer
 
 **Hot spots: a fixed bug that came back.** A diff that touches one keeps its pin, or adds one where there is none.
 - Podcast Index answers sorted into the wrong bucket, so the enrichment queue stalls or caches a wrong "not found": 0d927e0 (a rate limit cached as not found), 37a5648 (no fetch timeout, the enricher hung), 3842ab7 (no backoff when PI throttles), #12 (a "no such feed" answer stored nothing: no feed was stored from 2026-09-30 to 2026-11-28, while four such feeds held the head of the queue). Pins: `viewer/src/pi.test.ts`, `viewer/src/enricher.test.ts`; the queue query's `not_found` skip is pinned only in `db.test.ts`, which needs Postgres, so `checks.sh` does not run it.
+- The enricher re-runs its full-table queue query at the 1 s pace on a drained queue, so `pp_database` burns CPU: after #12 drained the queue on 2026-11-28, about 0.44 vCPU until 2026-12-10. Pins: `viewer/src/enricher.test.ts` (`nextDelay`, `enricherTimings`); the `drained` flag of the query is pinned only in `db.test.ts` (Postgres).
 - The viewer process dies or stops moving with nothing to say so: e4a1acc (a DB blip), #7 (a dropped connection killed the process; down 2026-10-10 to 2026-10-23), #4 (`/health` and the collector's resume read the whole table). Pins: `viewer/src/db.connection.test.ts`, `viewer/src/health.test.ts`, and `viewer-health.yml` in production.
 - One child of `entrypoint.sh` exits and `wait -n` takes the pusher down: db49760 (the consumer exited on a missing env var, a restart loop), then the gossip loop in #8 and #13 (`set +e`, never exits). No pin: `checks.sh` only parses `entrypoint.sh`. Check by reading that each new child idles or loops instead of exiting.
 - A hivepinger bump changes its CLI: aad108c (module path), 1abd1de (`serve` dropped in 1.4.1). No pin offline: the next deploy shows it.

@@ -22,6 +22,9 @@ The UI (separate plan) will live at **pp.musicsideproject.com**.
    - `ENRICH_NOT_FOUND_RECHECK_DAYS` (optional, default 7) — a feed that Podcast Index does not
      know is stored as `not_found` and is looked up again only after this many days. See
      *Feed enrichment* below.
+   - `ENRICH_INTERVAL_MS` (optional, default 1000) and `ENRICH_IDLE_MS` (optional, default
+     60000) — the wait between enricher batches while feeds wait, and after a batch that
+     drained the queue. See *Feed enrichment* below.
 4. In the service's Settings → Deploy, set **Restart Policy** to **Always**. Under On Failure
    with 10 retries, this service stayed down after 10 restarts spread over 3 days in
    October 2026.
@@ -31,7 +34,13 @@ The UI (separate plan) will live at **pp.musicsideproject.com**.
 
 The enricher takes the feeds with no `feeds` row (or a `not_found` row older than
 `ENRICH_NOT_FOUND_RECHECK_DAYS`) from `podping_iris`, 4 at a time (`ENRICH_BATCH`), every
-second (`ENRICH_INTERVAL_MS`), and asks Podcast Index for each one (`src/pi.ts`):
+second (`ENRICH_INTERVAL_MS`) while feeds wait, and asks Podcast Index for each one (`src/pi.ts`).
+When the queue query returns fewer rows than it asked for, the queue is drained, and the next
+query waits `ENRICH_IDLE_MS` (default 60 s, never less than `ENRICH_INTERVAL_MS`). A query on a
+drained queue cannot stop at its `LIMIT`: it scans all of `podping_iris`. From 2026-11-28 (the
+queue drained after #12) to 2026-12-10 the enricher ran it every second, and `pp_database` used
+about 0.44 vCPU (about $8 a month) instead of 0.001. Do not decide "drained" on the number of
+distinct feeds: one often-pinged feed can fill the whole overfetch.
 
 | Podcast Index answer | Result |
 |---|---|
