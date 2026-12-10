@@ -89,4 +89,8 @@ describe('enricherTimings', () => {
     expect(enricherTimings({ ENRICH_INTERVAL_MS: '15000', ENRICH_IDLE_MS: '120000', ENRICH_MAX_BACKOFF_MS: '600000' }))
       .toEqual({ baseMs: 15_000, idleMs: 120_000, maxMs: 600_000 });
   });
+  it('a value that is not a positive number falls back to the default (NaN would loop at 1 ms)', () => {
+    expect(enricherTimings({ ENRICH_INTERVAL_MS: '15s', ENRICH_IDLE_MS: '0', ENRICH_MAX_BACKOFF_MS: '-5' }))
+      .toEqual({ baseMs: 1000, idleMs: 60_000, maxMs: 300_000 });
+  });
 });

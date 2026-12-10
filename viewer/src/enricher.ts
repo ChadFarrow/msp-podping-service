@@ -32,10 +32,17 @@ export interface EnricherTimings {
  */
 export function enricherTimings(env: NodeJS.ProcessEnv): EnricherTimings {
   return {
-    baseMs: Number(env.ENRICH_INTERVAL_MS || 1000),
-    idleMs: Number(env.ENRICH_IDLE_MS || 60 * 1000),
-    maxMs: Number(env.ENRICH_MAX_BACKOFF_MS || 5 * 60 * 1000),
+    baseMs: ms(env.ENRICH_INTERVAL_MS, 1000),
+    idleMs: ms(env.ENRICH_IDLE_MS, 60 * 1000),
+    maxMs: ms(env.ENRICH_MAX_BACKOFF_MS, 5 * 60 * 1000),
   };
+}
+
+/** A wait in ms from the environment. A value that is not a positive number (a typo gives NaN,
+ * and setTimeout treats NaN as 1 ms: a back-to-back full-table scan) falls back to the default. */
+function ms(value: string | undefined, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
 export async function enrichBatch(
