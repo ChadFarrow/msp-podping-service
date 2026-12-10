@@ -93,4 +93,8 @@ describe('enricherTimings', () => {
     expect(enricherTimings({ ENRICH_INTERVAL_MS: '15s', ENRICH_IDLE_MS: '0', ENRICH_MAX_BACKOFF_MS: '-5' }))
       .toEqual({ baseMs: 1000, idleMs: 60_000, maxMs: 300_000 });
   });
+  it('a value above the setTimeout limit falls back to the default (Node would wait 1 ms)', () => {
+    expect(enricherTimings({ ENRICH_IDLE_MS: '2147483648' }).idleMs).toBe(60_000);
+    expect(enricherTimings({ ENRICH_IDLE_MS: '2147483647' }).idleMs).toBe(2_147_483_647);
+  });
 });

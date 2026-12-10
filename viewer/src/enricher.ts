@@ -38,11 +38,15 @@ export function enricherTimings(env: NodeJS.ProcessEnv): EnricherTimings {
   };
 }
 
-/** A wait in ms from the environment. A value that is not a positive number (a typo gives NaN,
- * and setTimeout treats NaN as 1 ms: a back-to-back full-table scan) falls back to the default. */
+/** The longest delay setTimeout takes; Node runs a longer one after 1 ms. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/** A wait in ms from the environment. A value that is not a positive number up to
+ * MAX_TIMEOUT_MS (a typo gives NaN, and setTimeout treats NaN, or a value above the limit,
+ * as 1 ms: a back-to-back full-table scan) falls back to the default. */
 function ms(value: string | undefined, fallback: number): number {
   const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? n : fallback;
+  return Number.isFinite(n) && n > 0 && n <= MAX_TIMEOUT_MS ? n : fallback;
 }
 
 export async function enrichBatch(
