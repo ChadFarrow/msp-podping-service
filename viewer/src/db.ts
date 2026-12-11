@@ -162,7 +162,13 @@ export class Db {
     }));
   }
 
-  async irisNeedingEnrichment(limit: number, notFoundRecheckDays = 7): Promise<string[]> {
+  /**
+   * Up to `limit` distinct pending feeds. `drained` is true when the query returned fewer
+   * rows than it asked for: it scanned to the end of podping_iris, so no other feed waits.
+   * Decide "drained" on the rows, not on `iris.length`: one often-pinged feed can fill the
+   * whole overfetch, so a short `iris` list does not mean the queue is empty.
+   */
+  async irisNeedingEnrichment(limit: number, notFoundRecheckDays = 7): Promise<{ iris: string[]; drained: boolean }> {
     // NOT EXISTS + no DISTINCT lets Postgres short-circuit at LIMIT (~50ms vs ~6s
     // for a DISTINCT anti-join over the whole podping_iris table). Overfetch and
     // dedupe in app, since the same iri can appear on multiple podpings.
@@ -173,18 +179,19 @@ export class Db {
     // 2026-11-28 the queue head was four feeds that Podcast Index answers with HTTP 400.
     // Only a real not-found answer writes not_found = true; a 429/5xx/network failure
     // writes nothing.
+    const want = limit * 5;
     const res = await this.pool.query(
       `SELECT pi.iri FROM podping_iris pi
        WHERE NOT EXISTS (
          SELECT 1 FROM feeds f WHERE f.iri = pi.iri
            AND (f.not_found = false OR f.last_checked > now() - $2::float8 * interval '1 day'))
-       LIMIT $1`, [limit * 5, notFoundRecheckDays]);
+       LIMIT $1`, [want, notFoundRecheckDays]);
     const seen = new Set<string>();
     for (const r of res.rows) {
       seen.add(r.iri as string);
       if (seen.size >= limit) break;
     }
-    return [...seen];
+    return { iris: [...seen], drained: res.rows.length < want };
   }
 
   async upsertFeed(iri: string, meta: FeedMeta | null): Promise<void> {
