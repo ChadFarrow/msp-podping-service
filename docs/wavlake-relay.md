@@ -58,17 +58,31 @@ feed in its last 5 minutes and queued one more: done.
 The URL must be the one Podcast Index holds, or the podping is ignored there. Podcast Index
 keeps old forms (`wavlake.com/feed/<uuid>`, `wavlake.com/feed/music/<uuid>`, the naddr URL for
 new releases). Lookup: `podcasts/byguid` with the `i` tag's guid, then `podcasts/byfeedurl`
-for each form. A URL is used only when it is on wavlake.com (or a subdomain) and names the
-album (a path segment equal to its UUID, or exactly its naddr URL). No match: no podping, one
-log line. Results are cached (hit 6 h, miss 1 h).
+for each form. A URL is used only when it is printable ASCII (no space, no control character),
+is on wavlake.com (or a subdomain) and names the album (a path segment equal to its UUID, or
+exactly its naddr URL). No match: no podping, one log line. Results are cached (hit 6 h, miss
+1 h). The lookups go out one a second at most; a 429 waits its Retry-After (60 s without one),
+and after three 429s the lookup fails (no podping, nothing cached).
 
 The podping is a GET to hivepinger on `127.0.0.1:8000` (reason `update`, medium `music`), so
-it is signed by `HIVE_ACCOUNT_NAME` and also goes to gossip, as MSP's podpings do. Guards: one
-per album per hour, at most 30 in any hour (more wait, up to 1,000 albums), and the switch
-`CONSUMER_WAVLAKE_PODPING=false`. It needs `PODCASTINDEX_API_KEY` and
+it is signed by `HIVE_ACCOUNT_NAME` and also goes to gossip, as MSP's podpings do (on demand,
+each podping starts the gossip writer for about 2 minutes). Guards: one per album per hour (a
+second edit of an album within that hour gets its stablekraft refresh, not a podping), at most
+30 in any hour (more wait, up to 1,000 albums), none while the account has less than 50 % of
+its Resource Credits, and the switch `CONSUMER_WAVLAKE_PODPING=false`.
+
+**Resource Credits:** MSP's own podpings use the same account. On 2026-12-17 `chadf` had 21.2
+billion RC at most, and one `custom_json` cost about 0.18 billion on average
+(`rc_api.get_rc_stats`): about 120 ops on a full bar, and about 24 a day of regeneration (a
+full bar takes 5 days). hivepinger puts every `update` of one 10-second window into one op (up
+to 120 IRIs), so a burst of albums costs a few ops; a steady trickle costs one op each. So the
+consumer reads the account's RC (`rc.getRCMana`) before each podping and sends none below 50
+%; a failed read does not block the podping (hivepinger refuses by itself when RC is empty). It needs `PODCASTINDEX_API_KEY` and
 `PODCASTINDEX_API_SECRET` on the pusher service (copied from the Keychain on 2026-12-17; the
 copies are in vibe-kit `secrets-map.md`). Without them the podpings stay off and the boot log
-says why.
+says why. Every process of the container sees the pair, as hivepinger sees the posting key:
+they all run as root in one container, so a per-process environment would not keep it apart
+(each can read `/proc/<pid>/environ`).
 
 **No loop, no double refresh:** our podping comes back through the Hive tail about a minute
 later, signed by the MSP account. `handleIri` skips every podping from the MSP account for a
@@ -83,7 +97,9 @@ already refreshed the album, and the Hive path must not import it.
 - `since` moves forward only on proof: the EOSE that ends a full catch-up (to the main REQ's
   time), a heartbeat's EOSE, or a verified live event, each minus 900 s (the relay accepts a
   created_at up to 900 s old) and never past now. A reconnect asks from there, at most 24 h
-  back. Replays are dropped by event id, older versions by `d` + created_at.
+  back. Replays are dropped by event id, older versions by address (pubkey + `d`) and
+  created_at. An event more than 900 s in the future (the relay's own limit) is dropped, so it
+  cannot hide the real versions after it.
 - A full page (100 events) pages back with `until` until `since` (at most 50 pages).
 - No open in 30 s, no EOSE 60 s after a REQ, or no answer to the 5-minute heartbeat (a REQ for
   an id that cannot exist): close and reconnect, backoff 1 s doubling to 5 minutes.
@@ -101,6 +117,7 @@ already refreshed the album, and the Hive path must not import it.
 [wavlake] <uuid>: not in stablekraft; skip
 [wavlake] <uuid> podping 200 https://wavlake.com/feed/<uuid>
 [wavlake] <uuid>: not in Podcast Index; no podping
+[wavlake] <uuid>: Resource Credits at 42.0 % (floor 50 %); no podping
 [wavlake] relay closed (code 1006); reconnect #1 in 1s
 [<txid>] own wavlake podping, skip: https://wavlake.com/feed/<uuid>
 ```

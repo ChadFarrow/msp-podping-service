@@ -67,6 +67,8 @@ const HEARTBEAT_SUB = 'wl-heartbeat';
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 50;
 const OVERLAP_SEC = 900;
+/** The relay takes a created_at at most 900 s ahead (NIP-11 created_at_upper_limit); a later one is a fault. */
+const FUTURE_MAX_SEC = 900;
 const MAX_CATCH_UP_SEC = 24 * 60 * 60;
 const OPEN_TIMEOUT_MS = 30_000;
 const EOSE_TIMEOUT_MS = 60_000;
@@ -76,7 +78,8 @@ const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 5 * 60_000;
 const MAX_MESSAGE_CHARS = 256 * 1024;
 const SEEN_IDS_MAX = 5000;
-const LATEST_BY_D_MAX = 20_000;
+/** The newest created_at per address (pubkey + d). */
+const LATEST_BY_ADDRESS_MAX = 20_000;
 const NO_SUCH_ID = '0'.repeat(64);
 
 const ALBUM_FILTER = { kinds: [WAVLAKE_ALBUM_KIND], '#t': ['album'] };
@@ -140,7 +143,7 @@ export class WavlakeRelayClient {
   private reconnectTimer: unknown = null;
 
   private readonly seenIds = new Map<string, true>();
-  private readonly latestByD = new Map<string, number>();
+  private readonly latestByAddress = new Map<string, number>();
 
   constructor(opts: RelayClientOptions) {
     this.onAlbum = opts.onAlbum;
@@ -261,12 +264,15 @@ export class WavlakeRelayClient {
     this.openTimer = this.eoseTimer = this.heartbeatTimer = this.heartbeatDeadline = this.reconnectTimer = null;
   }
 
-  private send(gen: number, frame: Frame): void {
-    if (!this.socket) return;
+  /** False when the frame did not go out (the link is then failed and a reconnect planned). */
+  private send(gen: number, frame: Frame): boolean {
+    if (!this.socket) return false;
     try {
       this.socket.send(JSON.stringify(frame));
+      return true;
     } catch (err) {
       this.fail(gen, `send failed: ${logText(err)}`);
+      return false;
     }
   }
 
@@ -284,7 +290,7 @@ export class WavlakeRelayClient {
     this.storedCount = 0;
     this.oldestSeen = null;
     this.pages = 0;
-    this.send(gen, ['REQ', MAIN_SUB, { ...ALBUM_FILTER, since: this.reqSince, limit: PAGE_LIMIT }]);
+    if (!this.send(gen, ['REQ', MAIN_SUB, { ...ALBUM_FILTER, since: this.reqSince, limit: PAGE_LIMIT }])) return;
     this.armEoseTimer(gen);
     this.log(`[wavlake] connected; reading album events since ${iso(this.reqSince)}`);
   }
@@ -345,15 +351,22 @@ export class WavlakeRelayClient {
       return;
     }
     const album = verdict.album;
+    // A version from the far future would hide every real one that follows: drop it.
+    if (album.createdAt > this.nowSec() + FUTURE_MAX_SEC) {
+      this.log(`[wavlake] drop event ${album.eventId.slice(0, 8)}: created_at ${iso(album.createdAt)} is in the future`);
+      return;
+    }
     // Only a verified event enters the dedup sets, so a forged copy cannot shadow it.
     if (this.seenIds.has(album.eventId)) return;
     remember(this.seenIds, album.eventId, true, SEEN_IDS_MAX);
-    const known = this.latestByD.get(album.uuid);
+    // An address is kind + pubkey + d (NIP-01): one key cannot hide another key's versions.
+    const address = `${album.pubkey}:${album.uuid}`;
+    const known = this.latestByAddress.get(address);
     if (known !== undefined && album.createdAt <= known) {
       this.log(`[wavlake] ${album.uuid}: older or same version (${iso(album.createdAt)}); skip`);
       return;
     }
-    remember(this.latestByD, album.uuid, album.createdAt, LATEST_BY_D_MAX);
+    remember(this.latestByAddress, address, album.createdAt, LATEST_BY_ADDRESS_MAX);
     if (this.phase === 'live' && sub === MAIN_SUB) this.advanceCursor(Math.min(album.createdAt, this.nowSec()) - OVERLAP_SEC);
     this.log(
       `[wavlake] album ${album.uuid} ${JSON.stringify(logText(album.title, 80))} by ${album.pubkey.slice(0, 8)}` +

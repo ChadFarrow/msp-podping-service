@@ -2,7 +2,8 @@
  * NIP-01 events: a strict shape check, the id, and the BIP-340 signature.
  *
  * The consumer only READS Nostr: this module verifies, it never signs, and no
- * secret key exists anywhere in the consumer (a test scans for one).
+ * production source holds a secret key (a test scans for one; the throwaway
+ * key of the tests is in nostr.test-helper.ts).
  * Pure apart from the hash and the curve math, so it is tested without a relay.
  */
 import { createHash } from 'node:crypto';

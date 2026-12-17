@@ -4,7 +4,7 @@ import { USER_AGENT } from './user-agent.js';
 import { wavlakeConfig } from './wavlake-config.js';
 import { WavlakeRelayClient } from './wavlake-relay.js';
 import { StablekraftRefresher } from './wavlake-refresher.js';
-import { WavlakePodpinger, isOwnWavlakePodping } from './wavlake-podping.js';
+import { RC_FLOOR_PERCENT, WavlakePodpinger, isOwnWavlakePodping } from './wavlake-podping.js';
 
 const {
   STABLEKRAFT_BASE_URL,
@@ -276,14 +276,18 @@ function startWavlake(): void {
     return;
   }
   const refresher = new StablekraftRefresher({ baseUrl });
+  // The podpings are signed by HIVE_ACCOUNT_NAME, the account of MSP's own podpings:
+  // below RC_FLOOR_PERCENT of its Resource Credits the Wavlake path sends none.
+  const hive = new Client(rpcNodes, { failoverThreshold: 3, timeout: 15 * 1000 });
   const podpinger = new WavlakePodpinger({
     piKey: cfg.podping.key,
     piSecret: cfg.podping.secret,
     enabled: cfg.podping.enabled,
+    rcPercent: async () => (await hive.rc.getRCMana(mspAccount)).percentage / 100,
   });
   console.log(
     cfg.podping.enabled
-      ? '[wavlake] podpings on (one per album an hour, at most 30 an hour)'
+      ? `[wavlake] podpings on (one per album an hour, at most 30 an hour, none below ${RC_FLOOR_PERCENT} % Resource Credits)`
       : `[wavlake] podpings off: ${cfg.podping.reason}`
   );
   const client = new WavlakeRelayClient({

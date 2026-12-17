@@ -22,7 +22,7 @@ function album(n: number, guid: string | null = null): WavlakeAlbum {
   };
 }
 
-type Reply = { status: number; body?: unknown } | Error;
+type Reply = { status: number; body?: unknown; headers?: Record<string, string> } | Error;
 
 function found(url: string): Reply {
   return { status: 200, body: { status: 'true', feed: { id: 42, url } } };
@@ -39,7 +39,7 @@ interface Call {
 function harness(
   pi: (url: string) => Reply,
   hive: (url: string) => Reply = () => ({ status: 200, body: { message: 'ok' } }),
-  opts: { enabled?: boolean; maxPerHour?: number } = {}
+  opts: { enabled?: boolean; maxPerHour?: number; rcPercent?: () => Promise<number | null>; piGapMs?: number } = {}
 ) {
   let t = Date.UTC(2026, 11, 17, 12);
   const calls: Call[] = [];
@@ -53,13 +53,15 @@ function harness(
     calls.push({ url, headers, at: t });
     const reply = url.startsWith(PI) ? pi(url) : url.startsWith('http://127.0.0.1:8000/') ? hive(url) : new Error(`unexpected ${url}`);
     if (reply instanceof Error) throw reply;
-    return new Response(JSON.stringify(reply.body ?? {}), { status: reply.status });
+    return new Response(JSON.stringify(reply.body ?? {}), { status: reply.status, headers: reply.headers });
   };
   const p = new WavlakePodpinger({
     piKey: 'test-key',
     piSecret: 'test-secret',
     enabled: opts.enabled,
     maxPerHour: opts.maxPerHour,
+    rcPercent: opts.rcPercent,
+    piGapMs: opts.piGapMs,
     fetch: fakeFetch as typeof fetch,
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -257,4 +259,75 @@ test('the Hive tail skips our own Wavlake podpings, and only those', () => {
     [true, 'not a url'],
   ];
   for (const [msp, iri] of no) assert.equal(isOwnWavlakePodping(msp, iri), false, `${msp} ${iri}`);
+});
+
+test('a Podcast Index URL with a control character or a space is never podpinged or logged raw', async () => {
+  for (const bad of ['\n', '\r', '\t', ' ', '\u2028']) {
+    const a = album(30, '11111111-2222-4333-8444-555555555555');
+    const h = harness((url) => (url.includes('byguid') ? found(`https://wavlake.com/feed/${bad}${a.uuid}`) : NO_URL));
+    h.p.offer(a);
+    await h.p.idle();
+    assert.equal(h.podpings().length, 0, JSON.stringify(bad));
+    assert.ok(h.logs.every((l) => !/[\n\r\t\u2028]/.test(l)), JSON.stringify(h.logs));
+  }
+});
+
+test('below the Resource Credits floor (50 %) no podping is sent; at the floor it is', async () => {
+  for (const [pct, sent] of [[49, 0], [50, 1]] as const) {
+    const a = album(31);
+    const music = `https://wavlake.com/feed/music/${a.uuid}`;
+    const h = harness((url) => (new URL(url).searchParams.get('url') === music ? found(music) : NO_URL), undefined, {
+      rcPercent: async () => pct,
+    });
+    h.p.offer(a);
+    await h.p.idle();
+    assert.equal(h.podpings().length, sent, `at ${pct} %`);
+    if (!sent) assert.ok(h.logs.some((l) => /Resource Credits/.test(l)));
+  }
+});
+
+test('a Resource Credits read that fails does not block the podping', async () => {
+  for (const rc of [async () => null, async () => { throw new Error('rpc down'); }]) {
+    const a = album(32);
+    const music = `https://wavlake.com/feed/music/${a.uuid}`;
+    const h = harness((url) => (new URL(url).searchParams.get('url') === music ? found(music) : NO_URL), undefined, {
+      rcPercent: rc,
+    });
+    h.p.offer(a);
+    await h.p.idle();
+    assert.equal(h.podpings().length, 1);
+  }
+});
+
+test('Podcast Index lookups are paced: at least piGapMs between two requests', async () => {
+  const a = album(33);
+  const h = harness(() => NO_URL, undefined, { piGapMs: 1000 });
+  h.p.offer(a);
+  h.p.offer(album(34));
+  await h.p.idle();
+  const times = h.piCalls().map((c) => c.at);
+  assert.ok(times.length >= 8, `${times.length} lookups`);
+  for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 1000, `gap ${times[i] - times[i - 1]} ms`);
+});
+
+test('a 429 from Podcast Index waits for Retry-After and asks again', async () => {
+  const a = album(35, '11111111-2222-4333-8444-555555555555');
+  const music = `https://wavlake.com/feed/music/${a.uuid}`;
+  let n = 0;
+  const h = harness(() => (++n === 1 ? { status: 429, headers: { 'retry-after': '30' } } : found(music)));
+  h.p.offer(a);
+  await h.p.idle();
+  assert.ok(h.sleeps.includes(30_000), JSON.stringify(h.sleeps));
+  assert.equal(h.podpings().length, 1);
+});
+
+test('Podcast Index 429 three times: lookup failed, no podping, nothing cached', async () => {
+  const a = album(36, '11111111-2222-4333-8444-555555555555');
+  const h = harness(() => ({ status: 429 }));
+  h.p.offer(a);
+  await h.p.idle();
+  assert.equal(h.podpings().length, 0);
+  assert.equal(h.piCalls().length, 3);
+  assert.ok(h.sleeps.filter((ms) => ms === 60_000).length >= 2, JSON.stringify(h.sleeps));
+  assert.ok(h.logs.some((l) => /lookup failed/.test(l)));
 });

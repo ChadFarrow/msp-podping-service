@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WAVLAKE_RELAY_URL, WavlakeRelayClient, type RelaySocket } from './wavlake-relay.js';
 import type { WavlakeAlbum } from './wavlake-album.js';
-import { GANGLIO, albumEvent } from './nostr.test-helper.js';
+import { GANGLIO, albumEvent, signEvent } from './nostr.test-helper.js';
 
 const NOW = Date.UTC(2026, 11, 17, 12, 0, 0); // ms
 const NOW_S = NOW / 1000;
@@ -375,8 +375,9 @@ test('a heartbeat that answers moves the since forward; a live event cannot push
   assert.deepEqual(hb[2], { ids: ['0'.repeat(64)], limit: 1 });
   h.last().recv(['EOSE', hb[1]]);
   assert.ok(h.last().sent.some((f) => f[0] === 'CLOSE' && f[1] === hb[1]));
-  // A verified live event from the far future must not move the since past now.
-  h.last().recv(['EVENT', sub, albumEvent(UUID_A, NOW_S + 86_400)]);
+  // A verified live event a little in the future (the relay allows 900 s) must not move the since past now.
+  h.last().recv(['EVENT', sub, albumEvent(UUID_A, NOW_S + 300 + 600)]);
+  assert.equal(h.albums.length, 1);
   h.last().drop();
   h.clock.advance(1000);
   h.last().open();
@@ -488,4 +489,52 @@ test('no consumer source can sign a Nostr event (read-only by construction)', as
     .filter((n) => n.endsWith('.ts') && !n.endsWith('.test.ts') && !n.endsWith('.test-helper.ts'))
     .filter((n) => signing.test(readFileSync(join(src, n), 'utf8')));
   assert.deepEqual(offenders, []);
+});
+
+test('an event more than 900 s in the future is dropped, so it cannot hide the real versions', () => {
+  const h = harness();
+  const sub = started(h);
+  h.last().recv(['EVENT', sub, albumEvent(UUID_A, NOW_S + 3600)]);
+  assert.equal(h.albums.length, 0);
+  assert.ok(h.logs.some((l) => /future/.test(l)));
+  h.last().recv(['EVENT', sub, albumEvent(UUID_A, NOW_S - 60)]);
+  assert.equal(h.albums.length, 1, 'the real version still passes');
+  h.client.stop();
+});
+
+test('the same d from another key is another address: one key cannot hide the other', () => {
+  const h = harness();
+  const sub = started(h);
+  const other = signEvent(
+    { created_at: NOW_S - 10, kind: 34139, tags: [['d', UUID_A], ['title', 'Other'], ['t', 'album']], content: '' },
+    '22'.repeat(32)
+  );
+  h.last().recv(['EVENT', sub, albumEvent(UUID_A, NOW_S - 5)]);
+  h.last().recv(['EVENT', sub, other]);
+  assert.equal(h.albums.length, 2);
+  assert.notEqual(h.albums[0].pubkey, h.albums[1].pubkey);
+  h.client.stop();
+});
+
+test('a REQ that cannot be sent on open: no "connected" line, and a reconnect follows', () => {
+  const made: FakeSocket[] = [];
+  const h = harness((url) => {
+    const s = new FakeSocket(url);
+    if (made.length === 0) {
+      s.send = () => {
+        throw new Error('socket not writable');
+      };
+    }
+    made.push(s);
+    return s;
+  });
+  h.client.start();
+  made[0].open();
+  assert.ok(!h.logs.some((l) => /connected;/.test(l)), JSON.stringify(h.logs));
+  assert.ok(h.logs.some((l) => /send failed/.test(l)));
+  for (let i = 0; i < 600 && made.length === 1; i++) h.clock.advance(1000);
+  assert.equal(made.length, 2, 'a new socket');
+  made[1].open();
+  assert.ok(h.logs.some((l) => /connected;/.test(l)));
+  h.client.stop();
 });
