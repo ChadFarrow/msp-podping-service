@@ -331,3 +331,24 @@ test('Podcast Index 429 three times: lookup failed, no podping, nothing cached',
   assert.ok(h.sleeps.filter((ms) => ms === 60_000).length >= 2, JSON.stringify(h.sleeps));
   assert.ok(h.logs.some((l) => /lookup failed/.test(l)));
 });
+
+test('a Podcast Index URL that is not in its own parsed form, or has a user name, is never podpinged', async () => {
+  const a = album(37, '11111111-2222-4333-8444-555555555555');
+  for (const bad of [
+    `https://wavlake.com\\@evil.example/feed/${a.uuid}`,
+    `https://evil.example\\@wavlake.com/feed/${a.uuid}`,
+    `https://user@wavlake.com/feed/${a.uuid}`,
+    `https://user:pw@wavlake.com/feed/${a.uuid}`,
+    `https://wavlake.com/feed/../feed/${a.uuid}`,
+  ]) {
+    const h = harness((url) => (url.includes('byguid') ? found(bad) : NO_URL));
+    h.p.offer(a);
+    await h.p.idle();
+    assert.equal(h.podpings().length, 0, bad);
+  }
+  const good = `https://wavlake.com/feed/${a.uuid}`;
+  const h = harness((url) => (url.includes('byguid') ? found(good) : NO_URL));
+  h.p.offer(a);
+  await h.p.idle();
+  assert.equal(h.podpings()[0]?.get('url'), good);
+});

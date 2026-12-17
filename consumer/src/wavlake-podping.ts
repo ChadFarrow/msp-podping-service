@@ -22,7 +22,8 @@
  *   one podping op costs about 0.8 % of its credits (2026-12-17);
  * - the switch CONSUMER_WAVLAKE_PODPING=false (index.ts) turns them all off.
  * The Podcast Index lookups are paced (one a second) and wait out a 429. A URL
- * with a space or a control character is never sent or logged raw.
+ * that is not plain (a space or control character, not in its own parsed form,
+ * a user name) is never sent, and never logged raw.
  * Our own podping comes back through the Hive tail; index.ts skips it there
  * (isOwnWavlakePodping), so it adds no second stablekraft refresh and no loop.
  * The memory is per process: after a restart, the boot rewind can podping an
@@ -73,6 +74,22 @@ const PI_GAP_MS = 1000;
 const PI_TRIES = 3;
 /** Only printable ASCII: no space, no control or line-separator character in a URL we send or log. */
 const PLAIN_URL = /^[\x21-\x7e]+$/;
+
+/**
+ * A URL we may send: printable ASCII, already in its own parsed form (so no `\`, `..` or other
+ * spelling that two URL parsers could read as different hosts or paths), and with no user name
+ * or password.
+ */
+function isCleanUrl(raw: string): boolean {
+  if (!PLAIN_URL.test(raw)) return false;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  return u.href === raw && u.username === '' && u.password === '';
+}
 
 /** True for a podping that our own Wavlake path sent: signed by the MSP account, on wavlake.com. */
 export function isOwnWavlakePodping(fromMsp: boolean, iri: string): boolean {
@@ -268,8 +285,8 @@ export class WavlakePodpinger {
         return null;
       }
       if (r.kind === 'found') {
-        if (!PLAIN_URL.test(r.url)) {
-          this.log(`[wavlake] ${album.uuid}: Podcast Index gave a URL with a space or control character (${logText(r.url, 160)}); ignored`);
+        if (!isCleanUrl(r.url)) {
+          this.log(`[wavlake] ${album.uuid}: Podcast Index gave a URL that is not plain (${logText(r.url, 160)}); ignored`);
           continue;
         }
         if (namesAlbum(r.url, album)) {
