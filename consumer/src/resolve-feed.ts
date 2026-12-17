@@ -22,10 +22,7 @@
  *   FEED_URL  https://...
  * Exit code 0 = found, 1 = not found, 2 = bad usage/missing creds.
  */
-import { createHash } from 'node:crypto';
-import { USER_AGENT } from './user-agent.js';
-
-const API_BASE = 'https://api.podcastindex.org/api/1.0';
+import { PI_API_BASE as API_BASE, piAuthHeaders } from './podcast-index.js';
 
 interface Args {
   guid?: string;
@@ -57,14 +54,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 function authHeaders(key: string, secret: string): Record<string, string> {
-  const date = Math.floor(Date.now() / 1000).toString();
-  const hash = createHash('sha1').update(key + secret + date).digest('hex');
-  return {
-    'User-Agent': USER_AGENT,
-    'X-Auth-Key': key,
-    'X-Auth-Date': date,
-    Authorization: hash,
-  };
+  return piAuthHeaders(key, secret, Date.now() / 1000);
 }
 
 interface PiFeed {

@@ -7,6 +7,7 @@ Self-hosted [podping-hivepinger](https://github.com/brianoflondon/podping-hivepi
 Two directions:
 
 - **Out** (pusher): receives HTTP podping requests from MSP, validates a shared bearer token, and forwards to hivepinger which queues, dedups, and broadcasts `podping` `custom_json` ops to the Hive blockchain. Optionally (`GOSSIP_SIGNING_KEY`), each podping written to Hive is also broadcast on the podping gossip network, which some indexers watch instead of Hive.
+- **Wavlake** (consumer): Wavlake sends no podpings, so the consumer reads album releases from Wavlake's Nostr relay (`wss://relay.wavlake.com`), makes stablekraft-app refresh each changed album, and sends one podping for it (the URL that Podcast Index holds). See `docs/wavlake-relay.md`.
 - **In** (consumer): tails the Hive blockchain for any `pp_music_*` or `pp_podcast_*` podping (from any signer, not just MSP), and calls stablekraft-app's public feed endpoints. Tracked feeds get refreshed; untracked feeds get imported only when the podping was signed by our MSP Hive account. Music-content podcasts hosted on platforms that emit `pp_podcast_*` (e.g. Podhome for UpBeats, Boo Bury's "Before the Schemes") refresh within ~1 minute of publish instead of waiting for stablekraft-app's 4 AM cron.
 
 ## Architecture
@@ -43,6 +44,8 @@ All three processes are supervised via `wait -n` + `trap 'kill 0'`: any crash te
    - `HIVE_RPC_NODES` (optional) — comma-separated fallback list. Default: `https://api.hive.blog,https://api.deathwing.me,https://hive-api.arcange.eu`.
    - `CONSUMER_REWIND_BLOCKS` (optional) — how many blocks to rewind on boot. Default `200` (~10 min).
    - `CONSUMER_ENABLED` (optional) — set to `false` to keep the consumer idle on boot without a rebuild. Default `true`.
+   - `PODCASTINDEX_API_KEY` + `PODCASTINDEX_API_SECRET` (optional) — the Podcast Index pair; the Wavlake podpings need it to find the URL that Podcast Index holds.
+   - `CONSUMER_WAVLAKE_ENABLED` / `CONSUMER_WAVLAKE_PODPING` (optional) — set to `false` to turn off the Wavlake relay listener, or only its podpings. Default on. See `docs/wavlake-relay.md`.
    - `GOSSIP_SIGNING_KEY` (optional) — turns on the gossip broadcast. Generate once with `openssl rand -hex 32` and never change it (see *Gossip* below).
    - `GOSSIP_ENABLED` (optional) — set to `false` to turn gossip off but keep the key. Default `true`.
    - `GOSSIP_MODE` (optional) — `always` (default) or `on-demand`: the writer runs only while a podping is in flight (see *Gossip* below).

@@ -1,6 +1,10 @@
 import { Client, BlockchainMode, Operation, SignedBlock } from '@hiveio/dhive';
 import { type ExistsAnswer, parseExistsBody, refreshUrlFor } from './refresh-target.js';
 import { USER_AGENT } from './user-agent.js';
+import { wavlakeConfig } from './wavlake-config.js';
+import { WavlakeRelayClient } from './wavlake-relay.js';
+import { StablekraftRefresher } from './wavlake-refresher.js';
+import { WavlakePodpinger, isOwnWavlakePodping } from './wavlake-podping.js';
 
 const {
   STABLEKRAFT_BASE_URL,
@@ -116,6 +120,13 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function handleIri(txId: string, iri: string, fromMsp: boolean): Promise<void> {
+  // Our own Wavlake podping (wavlake-podping.ts) comes back here about a minute
+  // later. The relay path already refreshed that album, and a Wavlake feed is
+  // never MSP's to import: skip it, so it adds no second refresh and no import.
+  if (isOwnWavlakePodping(fromMsp, iri)) {
+    console.log(`[${txId}] own wavlake podping, skip: ${iri}`);
+    return;
+  }
   const q = iriToQuery(iri);
   if (!q) {
     console.log(`[${txId}] skip unsupported iri: ${iri}`);
@@ -255,6 +266,36 @@ function blockNumFromId(blockId: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+// The Wavlake relay listener (wavlake-relay.ts): Wavlake sends no podpings, so
+// its album changes come from its Nostr relay instead. It runs beside the Hive
+// loop and never exits or throws: a relay problem is a log line and a reconnect.
+function startWavlake(): void {
+  const cfg = wavlakeConfig(process.env);
+  if (!cfg.enabled) {
+    console.log('[wavlake] off: CONSUMER_WAVLAKE_ENABLED=false');
+    return;
+  }
+  const refresher = new StablekraftRefresher({ baseUrl });
+  const podpinger = new WavlakePodpinger({
+    piKey: cfg.podping.key,
+    piSecret: cfg.podping.secret,
+    enabled: cfg.podping.enabled,
+  });
+  console.log(
+    cfg.podping.enabled
+      ? '[wavlake] podpings on (one per album an hour, at most 30 an hour)'
+      : `[wavlake] podpings off: ${cfg.podping.reason}`
+  );
+  const client = new WavlakeRelayClient({
+    bootRewindSec: cfg.rewindSec,
+    onAlbum: album => {
+      refresher.enqueue(album);
+      podpinger.offer(album);
+    },
+  });
+  client.start();
+}
+
 // Boot. Required-env issues idle the consumer rather than dying, so a
 // missing STABLEKRAFT_BASE_URL doesn't take down the pusher in the same
 // container via our wait -n supervision.
@@ -270,6 +311,11 @@ if (CONSUMER_ENABLED !== 'true') {
 } else if (!HIVE_ACCOUNT_NAME) {
   idleForever('HIVE_ACCOUNT_NAME is not set (used for MSP-signer match)');
 } else {
+  try {
+    startWavlake();
+  } catch (err) {
+    console.error('[wavlake] could not start; the Hive consumer runs on:', err);
+  }
   main().catch(err => {
     console.error('[consumer] fatal:', err);
     process.exit(1);

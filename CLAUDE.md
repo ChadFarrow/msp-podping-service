@@ -4,11 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`msp-podping-service` does three related things across two Railway services:
+`msp-podping-service` does four related things across two Railway services:
 
 1. **Pusher** (original): receives HTTP podping requests from [MSP 2.0](https://github.com/ChadFarrow/MSP-2.0), validates a shared bearer token, and forwards to hivepinger, which broadcasts `podping` `custom_json` ops to the Hive blockchain. With `GOSSIP_SIGNING_KEY` set, each podping written to Hive is also broadcast on the podping **gossip network** by a bundled `gossip-writer` (see *Gossip Writer* below).
 2. **Consumer** (added later): tails the Hive blockchain for `pp_music_*` podpings (from *any* signer, not just MSP), and forwards them to [stablekraft-app](https://github.com/ChadFarrow/stablekraft-app) so it can refresh its music-feed database in near-real-time.
-3. **Viewer** (`viewer/`, separate Railway service + `pp_database` Postgres plugin): tails the whole Hive podping firehose into Postgres, enriches feeds via Podcast Index, and serves a search + live-SSE API/UI (destined for `pp.musicsideproject.com`). It keeps a disposable ~30-day rolling cache of podpings. See `viewer/README.md` for its own deploy + tuning docs.
+3. **Wavlake relay listener** (in the consumer, since 2026-12-17): Wavlake sends no podpings, so the consumer also reads album releases (kind 34139, `t=album`) from `wss://relay.wavlake.com`. For each changed album it makes stablekraft-app refresh it (by its naddr feed URL) and sends one podping (through hivepinger) for the URL that Podcast Index holds. **Read `docs/wavlake-relay.md` before you change any of it.**
+4. **Viewer** (`viewer/`, separate Railway service + `pp_database` Postgres plugin): tails the whole Hive podping firehose into Postgres, enriches feeds via Podcast Index, and serves a search + live-SSE API/UI (destined for `pp.musicsideproject.com`). It keeps a disposable ~30-day rolling cache of podpings. See `viewer/README.md` for its own deploy + tuning docs.
 
 The pusher and consumer share **one container** (the Dockerfile/entrypoint at repo root). The viewer is a **second, independent Railway service** rooted at `viewer/` with its own Postgres plugin — it does not run in the pusher/consumer container.
 
@@ -29,6 +30,10 @@ consumer (Node) ──reads──► Hive block stream
      └─POST──► stablekraft.app /api/feeds/exists
                             /api/feeds/refresh-by-url   (tracked feed → refresh)
                             /api/feeds                   (MSP-signed untracked → import)
+
+consumer ──reads──► wss://relay.wavlake.com (kind 34139 t=album)
+     ├─► stablekraft.app exists → refresh-by-url (naddr URL; never import)
+     └─► Podcast Index byguid/byfeedurl → GET 127.0.0.1:8000 (hivepinger) → podping
 ```
 
 Single container, **three processes** supervised by `entrypoint.sh`, plus an optional fourth:
@@ -59,13 +64,15 @@ The first three run in the background under a single bash entrypoint; `wait -n` 
 ├── consumer/               # Node/TypeScript consumer (built into the Docker image)
 │   ├── package.json
 │   ├── tsconfig.json
-│   └── src/index.ts        # Hive block stream → classifier → stablekraft-app HTTP poster
+│   ├── src/index.ts        # Hive block stream → classifier → stablekraft-app HTTP poster
+│   └── src/wavlake-*.ts    # Wavlake relay listener → stablekraft refresh + podping (docs/wavlake-relay.md)
 ├── viewer/                 # SEPARATE Railway service: Hive firehose → Postgres → search API/UI
 │   ├── package.json
 │   ├── src/                # collector/enricher/pruner/api workers, backfill.ts, config, db, schema.sql
 │   ├── ui/                 # static front-end assets
 │   └── README.md           # viewer deploy + Postgres memory/cost tuning
 ├── .gitignore
+├── docs/wavlake-relay.md   # the Wavlake relay listener: trust, URLs, guards, logs
 ├── README.md               # User-facing deploy instructions
 └── CLAUDE.md               # (this file)
 ```
@@ -145,6 +152,10 @@ None of the processes is PID 1 anymore — bash is. Don't add `exec` to any of t
 | `CONSUMER_REWIND_BLOCKS` | No | How many irreversible blocks to rewind on boot. Default `200` (~10 min). |
 | `CONSUMER_ENABLED` | No | Set to `false` to idle the consumer on boot without a rebuild. Default `true`. |
 | `PORT` | No | Railway auto-injects; Caddy defaults to `:8080` if unset |
+| `PODCASTINDEX_API_KEY` + `PODCASTINDEX_API_SECRET` | No | The Podcast Index pair (key starts `BHCP6U`; copies listed in vibe-kit `secrets-map.md`). Needed for the Wavlake podpings; without it they stay off. |
+| `CONSUMER_WAVLAKE_ENABLED` | No | `false` turns the Wavlake relay listener off (no refreshes, no podpings). Default on. |
+| `CONSUMER_WAVLAKE_PODPING` | No | `false` turns only the Wavlake podpings off. Default on. |
+| `CONSUMER_WAVLAKE_REWIND_SECONDS` | No | How far back the first relay request after a start reaches. Default `3600`, at most `86400`. |
 | `GOSSIP_SIGNING_KEY` | No | 64 hex chars (`openssl rand -hex 32`). The gossip publisher's ed25519 secret key. Unset → gossip off. **Never change it once its pubkey is trusted.** |
 | `GOSSIP_ENABLED` | No | Set to `false` to turn gossip off without removing the key. Default `true`. |
 | `GOSSIP_MODE` | No | `always` (default): the writer runs all the time. `on-demand`: gossip-gate starts the writer for each podping and stops it when idle (saves about $7.50 a month of egress and memory; adds a few seconds to the gossip copy). |
@@ -259,9 +270,15 @@ were on Hive and missing from gossip).
 
 After rendering, the `__PLACEHOLDER__` tokens are replaced with literal values. The `@authorized` matcher does exact-value header match (case-insensitive name, case-sensitive value). `/health` is unauthenticated by design so Railway can probe without the bearer; it proxies to hivepinger's own `/health` endpoint so a dead backend surfaces as a 502 rather than a lying `ok`.
 
+## Read before you edit
+
+| Files | Read first |
+|---|---|
+| `consumer/src/wavlake-*.ts`, `nostr-event.ts`, `podcast-index.ts`, the Wavlake parts of `index.ts` | `docs/wavlake-relay.md` |
+
 ## Consumer Design
 
-Single file: `consumer/src/index.ts`. Only runtime dep: `@hiveio/dhive`.
+The Hive path is `consumer/src/index.ts`. Runtime deps: `@hiveio/dhive`, and `@noble/curves` (exact pin; BIP-340 signature checks for the Wavlake relay path only).
 
 - **Boot**: reads `HIVE_ACCOUNT_NAME` (the MSP signer), `STABLEKRAFT_BASE_URL`, optional RPC/rewind config. Constructs a dhive `Client` with multi-node failover.
 - **Graceful degradation on missing env**: if `CONSUMER_ENABLED !== 'true'`, or `STABLEKRAFT_BASE_URL` is missing, or `HIVE_ACCOUNT_NAME` is missing → consumer logs `[consumer] idling: <reason>` and sits in a `setInterval` loop. It does **not** exit. This is important because `entrypoint.sh` supervises with `wait -n` — any child exit terminates the container. Before this change, a missing consumer env var took down the pusher and Caddy too, creating a restart loop. The idle path keeps pusher healthy regardless of consumer config. Required for any future child process added under the same supervisor.
@@ -274,7 +291,7 @@ Single file: `consumer/src/index.ts`. Only runtime dep: `@hiveio/dhive`.
   - Else if the podping's `required_posting_auths[0]` (lowercased) === `HIVE_ACCOUNT_NAME.toLowerCase()` → `POST /api/feeds` with `type: 'album'`
   - Else → skip silently. Don't log one line per skipped iri; it's too chatty.
 - **Error policy**: per-URL retry ×2 with 2s/8s backoff on 5xx or network error; log-and-skip on 4xx (and on stablekraft's `202 { queued }`, which means the feed was refreshed in the last 5 minutes and one more refresh is already scheduled there); `setTimeout(reconnect, 5000)` on stream drop. Bad JSON in a podping: log tx id and skip. Never halt the stream.
-- **User-Agent**: every consumer request (the stablekraft calls and `resolve-feed`'s Podcast Index lookup) sends `USER_AGENT` from `consumer/src/user-agent.ts`: `msp-podping-service/<version> (+https://github.com/ChadFarrow/msp-podping-service)`. The viewer has its own `viewer/src/user-agent.ts` (`msp-podping-viewer/<version> (+https://pp.musicsideproject.com)`, the default behind `PI_USER_AGENT`), because its Railway service builds from `viewer/` alone. Both pin the version and a test keeps it equal to their package.json. dhive sends its own `dhive/<version>` to the Hive nodes. Never write a User-Agent literal in `consumer/src` (a test scans for one).
+- **User-Agent**: every consumer request (the stablekraft calls, the Podcast Index lookups, the hivepinger GET of the Wavlake podpings, and the WebSocket upgrade to `wss://relay.wavlake.com`) sends `USER_AGENT` from `consumer/src/user-agent.ts`: `msp-podping-service/<version> (+https://github.com/ChadFarrow/msp-podping-service)`. The viewer has its own `viewer/src/user-agent.ts` (`msp-podping-viewer/<version> (+https://pp.musicsideproject.com)`, the default behind `PI_USER_AGENT`), because its Railway service builds from `viewer/` alone. Both pin the version and a test keeps it equal to their package.json. dhive sends its own `dhive/<version>` to the Hive nodes. Never write a User-Agent literal in `consumer/src` (a test scans for one).
 - **Observability**: `[consumer] streaming from block N` on connect; `[consumer] processed N blocks, head=X` every 100 blocks; `[txid] pp_music_update signer=... iris=N` per matched op; `[txid] refresh 200 <url>` or `[txid] import(msp) 201 <url>` on success.
 
 ## stablekraft-app Dependency
@@ -293,7 +310,8 @@ All three are currently unauthenticated. If that changes, the consumer will need
 - **Caddy**: v2.11.3, downloaded as a binary from the official GitHub release in the Dockerfile with a pinned SHA-256 (`CADDY_VERSION` / `CADDY_SHA256` ARGs). To bump, fetch the new checksum with `curl -sfL https://github.com/caddyserver/caddy/releases/download/vX.Y.Z/caddy_X.Y.Z_linux_amd64.tar.gz | shasum -a 256`.
 - **Node.js**: currently Node 24 via NodeSource apt repo. Bump by changing `NODE_MAJOR` in the Dockerfile ARG.
 - **gossip-writer**: binary copied from `podcastindexorg/podping-gossipwriter:0.15.0`, pinned by digest in the Dockerfile's first `FROM`. amd64 only. Source: [Podcastindex-org/podping-gossipwriter](https://github.com/Podcastindex-org/podping-gossipwriter). To bump, read the new tag's digest from `https://hub.docker.com/v2/repositories/podcastindexorg/podping-gossipwriter/tags/<tag>` (`.digest`), and check the binary still lives at `/opt/gossip-writer/gossip-writer` and that `docker run --rm --platform linux/amd64 --entrypoint ldd <image> /usr/local/bin/gossip-writer` shows no `not found`.
-- **@hiveio/dhive**: only runtime dep in the consumer. Official TypeScript Hive client. Check `consumer/package.json` for the pinned range.
+- **@noble/curves**: pinned exact (2.5.0, SLSA provenance) in `consumer/package.json`. ESM-only; the CommonJS build loads it through Node 24's `require(esm)` (TypeScript 5.9 `module: NodeNext` allows it). Check the signature tests after a bump.
+- **@hiveio/dhive**: runtime dep of the Hive path. Official TypeScript Hive client. Check `consumer/package.json` for the pinned range.
 
 ## Hive / Podping Notes
 
@@ -315,6 +333,8 @@ If MSP still has the old token during the redeploy window, its podping calls wil
 **Pusher only** (MSP stops podping): unset `PODPING_ENDPOINT_URL` or `PODPING_BEARER_TOKEN` on MSP's Vercel project. MSP's `notifyPodping()` silently no-ops. No redeploy on this side.
 
 **Consumer only** (stop reacting to Hive): set `CONSUMER_ENABLED=false` on Railway. The consumer boots idle. Pusher and Caddy keep working.
+
+**Wavlake only**: `CONSUMER_WAVLAKE_PODPING=false` stops the Wavlake podpings; `CONSUMER_WAVLAKE_ENABLED=false` stops the whole relay listener. The Hive path keeps working.
 
 **On-demand gossip only** (back to an always-on writer): set `GOSSIP_MODE=always`, or delete `GOSSIP_MODE`, on Railway.
 
