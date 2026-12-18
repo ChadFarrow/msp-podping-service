@@ -9,7 +9,7 @@ Podcast Index and every podping listener read it again.
 
 Code: `consumer/src/wavlake-relay.ts` (the subscription), `wavlake-album.ts` (the filter and the
 feed URL), `nostr-event.ts` (id and signature), `wavlake-refresher.ts` (stablekraft),
-`wavlake-podping.ts` (Podcast Index lookup and podping), `wavlake-config.ts` (switches),
+`wavlake-delay.ts` (the wait before both), `wavlake-podping.ts` (Podcast Index lookup and podping), `wavlake-config.ts` (switches),
 wired in `index.ts`. Each rule below has a test in the matching `*.test.ts`.
 
 ## What Wavlake publishes
@@ -43,6 +43,22 @@ three old forms, and that one finds only about 2,364 of them (stablekraft-app ag
 any Wavlake row whose URL holds the UUID; a row stored under the naddr URL itself matches
 exactly.
 
+## The wait (wavlake-delay.ts)
+
+The refresh and the podping go out **2 h 5 min after the event**, not at once (Chad,
+2026-12-18: "wait 2 hours"). Wavlake answers a feed URL with `cache-control: public,
+max-age=3600, stale-while-revalidate=3600`, so for up to two hours after a change a reader
+can get the old XML. We first acted one second after the event. On 2026-12-17 at 21:11 UTC,
+five albums moved: Podcast Index read all five 19 s after our podping (its lastUpdate moved),
+and three still had the old keysend split. **A moved lastUpdate does not prove new data:
+compare the value block.**
+
+- The wait counts from the event's `created_at`; an event older than that is due at once.
+- An edit during the wait replaces the waiting version and starts the wait again, so a series
+  of edits is one refresh and one podping.
+- The waiting albums are in memory only. The boot rewind (default 3 h) is longer than the
+  wait, so a restart of less than 55 minutes loses none.
+
 ## stablekraft (wavlake-refresher.ts)
 
 `GET /api/feeds/exists?url=<naddr URL>` first; untracked: skip, never import. Tracked: `POST
@@ -66,8 +82,7 @@ and after three 429s the lookup fails (no podping, nothing cached).
 
 The podping is a GET to hivepinger on `127.0.0.1:8000` (reason `update`, medium `music`), so
 it is signed by `HIVE_ACCOUNT_NAME` and also goes to gossip, as MSP's podpings do (on demand,
-each podping starts the gossip writer for about 2 minutes). Guards: one per album per hour (a
-second edit of an album within that hour gets its stablekraft refresh, not a podping), at most
+each podping starts the gossip writer for about 2 minutes). Guards: one per album per hour, at most
 30 in any hour (more wait, up to 1,000 albums), none while the account has less than 50 % of
 its Resource Credits, and the switch `CONSUMER_WAVLAKE_PODPING=false`.
 
@@ -92,8 +107,9 @@ already refreshed the album, and the Hive path must not import it.
 ## Catch-up and liveness (wavlake-relay.ts)
 
 - The consumer keeps no state on disk. The first REQ after a start reaches
-  `CONSUMER_WAVLAKE_REWIND_SECONDS` back (default 3600). After a restart, an album podpinged in
-  that hour can get a second podping (the one-per-hour memory is per process).
+  `CONSUMER_WAVLAKE_REWIND_SECONDS` back (default 10800: the wait and 55 minutes). After a
+  restart, an album podpinged in those last 55 minutes can get a second podping (the
+  one-per-hour memory is per process).
 - `since` moves forward only on proof: the EOSE that ends a full catch-up (to the main REQ's
   time), a heartbeat's EOSE, or a verified live event, each minus 900 s (the relay accepts a
   created_at up to 900 s old) and never past now. A reconnect asks from there, at most 24 h
@@ -112,6 +128,7 @@ already refreshed the album, and the Hive path must not import it.
 [wavlake] connecting to wss://relay.wavlake.com (attempt 1, since …)
 [wavlake] connected; reading album events since …
 [wavlake] album <uuid> "<title>" by <pubkey8> created … (event <id8>)
+[wavlake] <uuid>: waits for Wavlake's cache until 2026-12-18T14:05:00Z
 [wavlake] caught up (N stored, N extra page(s)); live
 [wavlake] <uuid> refresh 200 https://feeds.wavlake.com/v1/album/naddr1…
 [wavlake] <uuid>: not in stablekraft; skip
@@ -128,7 +145,7 @@ already refreshed the album, and the Hive path must not import it.
 |---|---|
 | `CONSUMER_WAVLAKE_ENABLED=false` | No relay listener: no refreshes, no podpings. |
 | `CONSUMER_WAVLAKE_PODPING=false` | Refreshes go on; no podpings. |
-| `CONSUMER_WAVLAKE_REWIND_SECONDS` | Boot rewind, 0 to 86400 (default 3600). |
+| `CONSUMER_WAVLAKE_REWIND_SECONDS` | Boot rewind, 0 to 86400 (default 10800). Keep it longer than the wait (7500), or a restart loses the waiting albums. |
 
 A change restarts the container with the same image; no code deploy.
 

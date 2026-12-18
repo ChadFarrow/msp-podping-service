@@ -7,7 +7,9 @@
  *   sends no podpings. Podpings also stay off without PODCASTINDEX_API_KEY and
  *   PODCASTINDEX_API_SECRET (needed to find the URL that Podcast Index holds).
  * - CONSUMER_WAVLAKE_REWIND_SECONDS: how far back the first relay request after a
- *   start reaches (default 3600, at most 86400).
+ *   start reaches (default 10800, at most 86400). It must be longer than
+ *   WAVLAKE_DELAY_SEC (7500): the albums that wait are in memory only, and after a
+ *   restart this rewind is what finds them again.
  */
 export interface WavlakeConfig {
   enabled: boolean;
@@ -15,7 +17,7 @@ export interface WavlakeConfig {
   podping: { enabled: boolean; reason: string; key: string; secret: string };
 }
 
-const DEFAULT_REWIND_SEC = 3600;
+const DEFAULT_REWIND_SEC = 3 * 60 * 60;
 const MAX_REWIND_SEC = 24 * 60 * 60;
 
 function isOff(value: string | undefined): boolean {

@@ -27,7 +27,7 @@
  * Our own podping comes back through the Hive tail; index.ts skips it there
  * (isOwnWavlakePodping), so it adds no second stablekraft refresh and no loop.
  * The memory is per process: after a restart, the boot rewind can podping an
- * album again that was podpinged in the hour before.
+ * album again that was podpinged in the 55 minutes before (wavlake-delay.ts).
  *
  * Never throws: every error is logged, and the album is skipped.
  */
