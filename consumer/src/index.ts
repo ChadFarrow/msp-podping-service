@@ -3,6 +3,7 @@ import { type ExistsAnswer, parseExistsBody, refreshUrlFor } from './refresh-tar
 import { USER_AGENT } from './user-agent.js';
 import { wavlakeConfig } from './wavlake-config.js';
 import { WavlakeRelayClient } from './wavlake-relay.js';
+import { AlbumDelay, WAVLAKE_DELAY_SEC } from './wavlake-delay.js';
 import { StablekraftRefresher } from './wavlake-refresher.js';
 import { RC_FLOOR_PERCENT, WavlakePodpinger, isOwnWavlakePodping } from './wavlake-podping.js';
 
@@ -290,12 +291,20 @@ function startWavlake(): void {
       ? `[wavlake] podpings on (one per album an hour, at most 30 an hour, none below ${RC_FLOOR_PERCENT} % Resource Credits)`
       : `[wavlake] podpings off: ${cfg.podping.reason}`
   );
-  const client = new WavlakeRelayClient({
-    bootRewindSec: cfg.rewindSec,
-    onAlbum: album => {
+  // Both wait until no cache can serve the album's old feed (wavlake-delay.ts).
+  const delay = new AlbumDelay({
+    onDue: album => {
       refresher.enqueue(album);
       podpinger.offer(album);
     },
+  });
+  console.log(`[wavlake] each album waits ${WAVLAKE_DELAY_SEC}s after its event; boot rewind ${cfg.rewindSec}s`);
+  if (cfg.rewindSec <= WAVLAKE_DELAY_SEC) {
+    console.warn('[wavlake] CONSUMER_WAVLAKE_REWIND_SECONDS is not longer than the wait: a restart loses waiting albums');
+  }
+  const client = new WavlakeRelayClient({
+    bootRewindSec: cfg.rewindSec,
+    onAlbum: album => delay.add(album),
   });
   client.start();
 }
