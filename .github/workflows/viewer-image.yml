@@ -49,7 +49,8 @@ jobs:
           --label "org.opencontainers.image.revision=${GITHUB_SHA}"
           -t "$IMAGE:sha-$GITHUB_SHA" viewer
 
-      # As the server runs it: not root, and no write to its own files.
+      # As the server runs it: not root, and no write to its own files. A new viewer starts 200
+      # blocks back, so /health can say 503 (too far behind) until it has caught up.
       - name: Start it once with an empty database
         run: |
           docker network create t
@@ -58,7 +59,7 @@ jobs:
           docker run -d --name viewer --network t --init --user 1000:1000 --read-only -p 127.0.0.1:8080:8080 \
             -e DATABASE_URL=postgres://viewer:test@db:5432/viewer \
             -e PODCASTINDEX_API_KEY=none -e PODCASTINDEX_API_SECRET=none "$IMAGE:sha-$GITHUB_SHA"
-          if ! curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/health; then
+          if ! curl -fsS --retry 90 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/health; then
             docker logs viewer; exit 1
           fi
           curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="root">'
