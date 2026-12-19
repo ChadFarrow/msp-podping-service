@@ -26,3 +26,26 @@ jobs:
           curl --fail-with-body --silent --show-error
           --max-time 60 --retry 3 --retry-delay 60 --retry-all-errors
           https://pp.musicsideproject.com/health
+
+  # The new server (private repo chadf-server), while the name above still points at Railway. The
+  # repo secret VIEWER_NEW_ADDRESS holds its address, for example http://192.0.2.1. With no such
+  # secret this job does nothing. This log is public, so it prints the status code only: curl's
+  # own error text would name the address. On the DNS day the job above reads the new server by
+  # itself; delete the secret then.
+  new-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: GET /health at the new address
+        env:
+          ADDRESS: ${{ secrets.VIEWER_NEW_ADDRESS }}
+        run: |
+          [ -n "$ADDRESS" ] || { echo "No new address is set. Nothing to read."; exit 0; }
+          for try in 1 2 3 4; do
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 60 "$ADDRESS/health") || true
+            echo "Try $try: HTTP $code"
+            [ "$code" = 200 ] && exit 0
+            [ "$try" = 4 ] || sleep 60
+          done
+          echo "::error::The viewer on the new server does not answer 200 on /health."
+          exit 1

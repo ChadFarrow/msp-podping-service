@@ -1,0 +1,78 @@
+# Builds the viewer's image (viewer/Dockerfile, the build that Railway runs) and, on main only,
+# puts it in GitHub's registry: ghcr.io/chadfarrow/msp-podping-viewer. The server of the private
+# repo chadf-server looks for a new `main` every 2 minutes and swaps it in. Railway does not read
+# it: until the move, it builds its own copy after each merge, as before.
+#
+# Before the push the image runs here once, next to an empty Postgres: it must start, answer
+# /health and serve the page. So a merge that does not start never reaches the server.
+#
+# No secret: the image holds none (.dockerignore, and the Dockerfile copies only code), the test
+# run gets made-up Podcast Index values, and the push uses the run's own GITHUB_TOKEN.
+name: Viewer image
+
+on:
+  push:
+    branches: [main]
+    paths: ['viewer/**', '.github/workflows/viewer-image.yml']
+  pull_request:
+    branches: [main, ui-batch]
+    paths: ['viewer/**', '.github/workflows/viewer-image.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+# One build at a time per branch, so `main` never goes back to an older commit.
+concurrency:
+  group: viewer-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/chadfarrow/msp-podping-viewer
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # a PR from a fork gets a read-only token whatever this says
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: >-
+          docker build --pull
+          --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
+          --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+          -t "$IMAGE:sha-$GITHUB_SHA" viewer
+
+      # As the server runs it: not root, and no write to its own files. A new viewer starts 200
+      # blocks back, so /health can say 503 (too far behind) until it has caught up.
+      - name: Start it once with an empty database
+        run: |
+          docker network create t
+          docker run -d --name db --network t -e POSTGRES_USER=viewer -e POSTGRES_PASSWORD=test postgres:18
+          timeout 60 sh -c 'until docker exec db pg_isready -q -U viewer -h 127.0.0.1; do sleep 1; done'
+          docker run -d --name viewer --network t --init --user 1000:1000 --read-only -p 127.0.0.1:8080:8080 \
+            -e DATABASE_URL=postgres://viewer:test@db:5432/viewer \
+            -e PODCASTINDEX_API_KEY=none -e PODCASTINDEX_API_SECRET=none "$IMAGE:sha-$GITHUB_SHA"
+          if ! curl -fsS --retry 90 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/health; then
+            docker logs viewer; exit 1
+          fi
+          curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="root">'
+          docker exec viewer test -f dist/backfill.js
+          docker rm -f viewer db
+
+      - name: Push
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$IMAGE:sha-$GITHUB_SHA" "$IMAGE:main"
+          docker push --quiet "$IMAGE:sha-$GITHUB_SHA"
+          docker push --quiet "$IMAGE:main"
+          docker logout ghcr.io

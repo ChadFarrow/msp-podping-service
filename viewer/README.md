@@ -65,9 +65,27 @@ run to whoever last changed its schedule. A new process answers 200 until its gr
 (`HEALTH_MAX_LAG_SECONDS`) runs out. It can answer 503 for a while after an outage, until the
 collector has caught up.
 
+While the move to Chad's own server runs, a second job of that workflow reads the new address too
+(`RUNNING.md`).
+
 A connection to Postgres can drop at any time, so nothing here may rely on it staying up. A
 `pool.connect()` client needs `guardCheckedOutClient()`, or a drop during a query kills the
 process. `pool.query()` needs nothing.
+
+## A new, empty database
+
+Start the viewer first (it follows Hive from now on), then fill the days before with
+`node dist/backfill.js` in a second process with the same `DATABASE_URL` (`BACKFILL_DAYS`, default 30).
+It skips what is there, so it can run again after a stop; `BACKFILL_FROM` starts at a given block.
+
+For 30 days (864,000 blocks, 1.17 million podpings, 382,000 feeds), from a 3-day fill and the production
+database on 2026-12-19:
+
+| What | How long or how much |
+|---|---|
+| The podpings, from Hive | about 25 minutes (650 blocks a second from `api.hive.blog`; a slower node: up to 2 hours) |
+| Titles and pictures, from Podcast Index | about 39 hours more (9,750 lookups an hour). Search, `/api/live` and the stream work before that |
+| Disk | 1.8 GB (the production database after a month), and up to 1 GB for Postgres's own log files |
 
 ## Postgres memory & cost (the `pp_database` plugin)
 
