@@ -51,7 +51,8 @@ The first three run in the background under a single bash entrypoint; `wait -n` 
 .
 ├── .github/workflows/
 │   ├── checks.yml          # runs checks.sh on every PR to main and ui-batch
-│   └── viewer-health.yml   # scheduled GET of the viewer's /health (RUNNING.md)
+│   ├── viewer-health.yml   # scheduled GET of the viewer's /health (RUNNING.md)
+│   └── viewer-image.yml    # builds viewer/Dockerfile, tests it, on main puts it in ghcr.io (RUNNING.md)
 ├── checks.sh               # the review gate's checks (see *Review gate*)
 ├── Dockerfile              # Layers Caddy + Node + consumer + gossip-writer onto the hivepinger base image
 ├── entrypoint.sh           # Renders Caddyfile from template, supervises the processes
@@ -78,6 +79,13 @@ The first three run in the background under a single bash entrypoint; `wait -n` 
 ```
 
 ## Viewer Service & `pp_database` (Postgres memory/cost)
+
+**A move is prepared (2026-12-19, Chad's yes):** the viewer and a new, empty database go to Chad's own
+server (private repo `ChadFarrow/chadf-server`). `viewer-image.yml` publishes
+`ghcr.io/chadfarrow/msp-podping-viewer:main` after each merge that changes `viewer/`, and that server
+swaps it in within about 2 minutes. Until the DNS of `pp.musicsideproject.com` changes, Railway serves
+the viewer and builds its own copy. So a change to `viewer/Dockerfile` or to an env variable of the
+viewer must work in both places.
 
 The `viewer/` service and its `pp_database` Postgres plugin are a **separate Railway
 service** from the pusher/consumer container. The DB is a disposable ~30-day rolling cache
