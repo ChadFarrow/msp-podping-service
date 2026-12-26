@@ -11,16 +11,18 @@
  * must not look like all of it.
  */
 import { WAVLAKE_ALBUM_KIND, albumFromEvent, type WavlakeAlbum } from './wavlake-album.js';
-import { WAVLAKE_RELAY_URL, defaultConnect, type RelaySocket } from './wavlake-relay.js';
+import { MAX_MESSAGE_CHARS, WAVLAKE_RELAY_URL, defaultConnect, type RelaySocket } from './wavlake-relay.js';
 import { logText } from './log-text.js';
 
 const PAGE = 100;
 const MAX_PAGES = 200;
 const SILENCE_MS = 60_000;
+const TOTAL_MS = 15 * 60_000;
 
 export interface ListOptions {
   connect?: (url: string) => RelaySocket;
   silenceMs?: number;
+  totalMs?: number;
 }
 
 export function listAlbums(opts: ListOptions = {}): Promise<WavlakeAlbum[]> {
@@ -29,6 +31,7 @@ export function listAlbums(opts: ListOptions = {}): Promise<WavlakeAlbum[]> {
     const latest = new Map<string, WavlakeAlbum>();
     let timer: NodeJS.Timeout | undefined;
     let done = false;
+    const total = setTimeout(() => end(new Error('the list takes too long')), opts.totalMs ?? TOTAL_MS);
     let pages = 0;
     let count = 0;
     let oldest = Infinity;
@@ -38,6 +41,7 @@ export function listAlbums(opts: ListOptions = {}): Promise<WavlakeAlbum[]> {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(total);
       socket.onopen = socket.onmessage = socket.onclose = null;
       // An 'error' event with no handler is only ignored by this kind of socket.
       socket.onerror = null;
@@ -62,7 +66,9 @@ export function listAlbums(opts: ListOptions = {}): Promise<WavlakeAlbum[]> {
       alive();
     };
     const onFrame = (data: unknown): void => {
-      const msg: unknown = JSON.parse(String(data));
+      const text = String(data);
+      if (text.length > MAX_MESSAGE_CHARS) throw new Error('a message is too large');
+      const msg: unknown = JSON.parse(text);
       if (!Array.isArray(msg) || msg[1] !== `wl-list-${pages}`) return;
       if (msg[0] === 'CLOSED') return end(new Error(`the relay closed the request: ${logText(msg[2])}`));
       if (msg[0] === 'EVENT') {

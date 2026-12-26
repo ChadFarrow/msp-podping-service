@@ -31,7 +31,11 @@ export async function ownPodpings(call: HistoryCall, account: string, sinceSec: 
     const answer = (await call({ account, start, limit, operation_filter_low: CUSTOM_JSON_BIT })) as { history?: unknown } | null;
     if (!Array.isArray(answer?.history)) throw new Error('the Hive history has no list');
     const rows = answer.history as Entry[];
-    if (rows.length === 0) return out;
+    if (rows.length === 0) {
+      // Our account has a history: an empty first page is a node that does not serve it.
+      if (start < 0) throw new Error('the Hive history is empty');
+      return out;
+    }
     let lowest = Infinity;
     let oldest = Infinity;
     for (const [index, entry] of rows) {

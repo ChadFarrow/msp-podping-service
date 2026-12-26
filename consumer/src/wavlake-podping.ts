@@ -99,7 +99,7 @@ export function isOwnWavlakePodping(fromMsp: boolean, iri: string): boolean {
   return isWavlakeHost(iri);
 }
 
-function isWavlakeHost(url: string): boolean {
+export function isWavlakeHost(url: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(url);

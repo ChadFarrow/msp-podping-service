@@ -76,7 +76,7 @@ const HEARTBEAT_EVERY_MS = 5 * 60_000;
 const HEARTBEAT_TIMEOUT_MS = 60_000;
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 5 * 60_000;
-const MAX_MESSAGE_CHARS = 256 * 1024;
+export const MAX_MESSAGE_CHARS = 256 * 1024;
 const SEEN_IDS_MAX = 5000;
 /** The newest created_at per address (pubkey + d). */
 const LATEST_BY_ADDRESS_MAX = 20_000;

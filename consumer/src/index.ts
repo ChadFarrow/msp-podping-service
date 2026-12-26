@@ -125,8 +125,9 @@ function sleep(ms: number): Promise<void> {
 
 async function handleIri(txId: string, iri: string, fromMsp: boolean): Promise<void> {
   // Our own Wavlake podping (wavlake-podping.ts) comes back here about a minute
-  // later. The relay path already refreshed that album, and a Wavlake feed is
-  // never MSP's to import: skip it, so it adds no second refresh and no import.
+  // later. The relay path already refreshed that album (the weekly check does not:
+  // docs/wavlake-relay.md), and a Wavlake feed is never MSP's to import: skip it,
+  // so it adds no second refresh and no import.
   if (isOwnWavlakePodping(fromMsp, iri)) {
     console.log(`[${txId}] own wavlake podping, skip: ${iri}`);
     return;

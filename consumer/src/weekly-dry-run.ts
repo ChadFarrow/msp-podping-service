@@ -2,7 +2,10 @@
 /**
  * One run of the weekly Wavlake check that sends NOTHING: it prints what a real run would send.
  *
- *   PODCASTINDEX_API_KEY=… PODCASTINDEX_API_SECRET=… npm run weekly-dry-run
+ *   npm run weekly-dry-run
+ *
+ * PODCASTINDEX_API_KEY and PODCASTINDEX_API_SECRET must be in the environment. Do not type them in
+ * the command: it stays in the shell history. Let a script read them from the Keychain.
  *
  * It reads live data (Wavlake's relay and feeds, Podcast Index, the Hive history of
  * HIVE_ACCOUNT_NAME, default chadf), a bit faster than the real run: about 35 minutes. It holds no

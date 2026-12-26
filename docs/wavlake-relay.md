@@ -103,7 +103,9 @@ they all run as root in one container, so a per-process environment would not ke
 **No loop, no double refresh:** our podping comes back through the Hive tail about a minute
 later, signed by the MSP account. `handleIri` skips every podping from the MSP account for a
 wavlake.com URL (`isOwnWavlakePodping`): MSP never publishes a Wavlake feed, the relay path
-already refreshed the album, and the Hive path must not import it.
+already refreshed the album, and the Hive path must not import it. **Not covered:** the weekly check
+sends only the podping and does not refresh stablekraft-app, so an address that changed with no relay
+event stays old there until stablekraft reads the feed for another reason.
 
 ## The weekly check (wavlake-weekly.ts)
 
@@ -133,8 +135,8 @@ a second run, and **a restart during a run ends that run**, until the next week.
    minute and then stores it as `wavlake.com/feed/<uuid>` (33 sent on 2026-12-18, 3 of them looked at).
 4. **Wrong** = the live channel block has Lightning addresses and no node, and its types, addresses and
    splits are not those of Podcast Index. A gone or unreadable feed is never wrong.
-5. **At most 30 podpings a run,** 10 an hour. Before each group, both sides are read again. The log names
-   how many wait for the next week.
+5. **At most 30 podpings a run,** 10 an hour. Before each group, both sides are read again; an album
+   that fails this second look takes no place of the 30. The log says how many wait for the next week.
 
 **Two tries.** An album with two podpings from our account since its last relay event gets no more, only
 `still wrong in Podcast Index after 2 podpings; no more`. The container keeps no state, so the count

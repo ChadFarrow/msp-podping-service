@@ -48,7 +48,10 @@ test('a text that is no whole feed, or a recipient with no address or split, giv
 test('a hostile feed of 5 MB is read in one pass', () => {
   const started = performance.now();
   for (const unit of ['<item>', '<!--', '<podcast:value ', '<podcast:value><podcast:valueRecipient ', "<podcast:value a='", '<podcast:value>']) {
-    feedRecipients(feed('', unit.repeat(Math.floor((5 * 1024 * 1024) / unit.length))));
+    const text = unit.repeat(Math.floor((5 * 1024 * 1024) / unit.length));
+    feedRecipients(feed('', text));
+    // Nothing after it, so also no `>` that ends the last tag.
+    feedRecipients(`<rss ></channel>${text}`);
   }
   assert.ok(performance.now() - started < 5000);
 });

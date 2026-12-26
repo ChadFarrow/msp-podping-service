@@ -55,7 +55,7 @@ function world(n: number, wrong: number): World {
 
 interface Call { url: string; at: number; init?: RequestInit }
 
-function harness(w: World, more: Partial<WeeklyOptions> & { startAt?: number; reply?: (url: string, nth: number) => Response | undefined } = {}) {
+function harness(w: World, more: Partial<WeeklyOptions> & { startAt?: number; reply?: (url: string, nth: number, init?: RequestInit) => Response | undefined } = {}) {
   let t = more.startAt ?? SLOT;
   const calls: Call[] = [];
   const podpings: { url: string; at: number }[] = [];
@@ -64,7 +64,7 @@ function harness(w: World, more: Partial<WeeklyOptions> & { startAt?: number; re
   const fakeFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     calls.push({ url, at: t, init });
-    const special = more.reply?.(url, calls.length);
+    const special = more.reply?.(url, calls.length, init);
     if (special) return special;
     if (url.startsWith('https://api.podcastindex.org/')) {
       const guids = JSON.parse(String(init?.body)) as string[];
@@ -149,7 +149,8 @@ test('at most 30 podpings in a run, 10 an hour, and the log names the rest', asy
   const r = await h.check.run();
   assert.equal(h.podpings.length, MAX_PER_RUN);
   assert.equal(r.wrong, 45);
-  assert.ok(h.logs.some((l) => l.includes('45 albums need a podping; 30 now, 15 wait for the next week')));
+  assert.ok(h.logs.some((l) => l.includes('45 albums need a podping; at most 30')));
+  assert.ok(h.logs.some((l) => l.includes('15 albums wait for the next week')));
   for (const p of h.podpings) {
     assert.ok(h.podpings.filter((q) => q.at >= p.at && q.at < p.at + HOUR).length <= GROUP);
   }
@@ -163,6 +164,26 @@ test('an album that became right before its group is read again, and gets no pod
   const r = await h.check.run();
   assert.equal(r.sent.length, 11);
   assert.ok(h.logs.some((l) => l.includes(w.albums[11].uuid) && l.includes('right at the second look')));
+});
+
+test('albums that fail the second look take no place of the 30', async () => {
+  const w = world(75, 75);
+  // Podcast Index holds the first 40 (the oldest) under http, which is never read.
+  w.albums.forEach((a, i) => (a.createdAt = EVENT_SEC + i));
+  const http = (a: WavlakeAlbum): string => oldUrl(a).replace('https:', 'http:');
+  const h = harness(w, {
+    reply: (url, _n, init) => {
+      if (!url.includes('podcastindex')) return undefined;
+      const guids = JSON.parse(String(init?.body)) as string[];
+      const feeds = w.albums.filter((a) => guids.includes(a.podcastGuid as string)).map((a) => ({ podcastGuid: a.podcastGuid, url: w.albums.indexOf(a) < 40 ? http(a) : oldUrl(a), dead: 0, valueBlock: null }));
+      return new Response(JSON.stringify({ found: feeds.length, feeds }));
+    },
+  });
+  const r = await h.check.run();
+  assert.equal(r.finished, true);
+  assert.deepEqual(r.sent, w.albums.slice(40, 70).map(oldUrl));
+  for (const p of h.podpings) assert.ok(h.podpings.filter((q) => q.at >= p.at && q.at < p.at + HOUR).length <= GROUP);
+  assert.ok(h.logs.some((l) => l.includes('5 albums wait for the next week')));
 });
 
 test('a dry run sends nothing and prints what it would send', async () => {

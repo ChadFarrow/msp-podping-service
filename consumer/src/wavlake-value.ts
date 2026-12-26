@@ -61,7 +61,8 @@ export function feedRecipients(xml: string): Recipient[] | null {
   const channel = cut(plain, /<(?:item|podcast:liveItem)(?=[\s>])/g, (o) => `</${o.slice(1)}>`);
   if (channel === null) return null;
 
-  const open = /<podcast:value(?=[\s>])[^>]*>/g;
+  // No raw `<` can stand in a tag: without it here, many tags with no end take quadratic time.
+  const open = /<podcast:value(?=[\s>])[^<>]*>/g;
   for (let m = open.exec(channel); m; m = open.exec(channel)) {
     const end = channel.indexOf('</podcast:value>', open.lastIndex);
     if (end < 0) return null;

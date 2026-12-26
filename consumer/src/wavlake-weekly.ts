@@ -32,7 +32,7 @@
  */
 import { WAVLAKE_DELAY_SEC } from './wavlake-delay.js';
 import { PI_API_BASE, piAuthHeaders } from './podcast-index.js';
-import { isCleanUrl, namesAlbum, type WavlakePodpinger } from './wavlake-podping.js';
+import { isCleanUrl, isWavlakeHost, namesAlbum, type WavlakePodpinger } from './wavlake-podping.js';
 import { blockKey, feedRecipients, indexRecipients, isMoved, type Recipient } from './wavlake-value.js';
 import type { WavlakeAlbum } from './wavlake-album.js';
 import { logText } from './log-text.js';
@@ -55,7 +55,7 @@ const GROUP_GAP_MS = 61 * 60_000;
 const PI_GAP_MS = 30_000;
 const FEED_GAP_MS = 10_000;
 const FETCH_TIMEOUT_MS = 30_000;
-const MAX_FEED_BYTES = 5 * 1024 * 1024;
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const MAX_HOPS = 4;
 /** This many failed feed reads in a row: Wavlake or the network is down. */
 const FAIL_STREAK = 10;
@@ -207,7 +207,7 @@ export class WeeklyCheck {
     if (wrong.length > 0) await this.send(await this.choose(wrong), result);
   }
 
-  /** The albums that may get a podping now: fewer than two tries, fewest tries first, at most 30. */
+  /** The albums that may get a podping: fewer than two tries, fewest tries first. */
   private async choose(wrong: Wrong[]): Promise<Wrong[]> {
     let sent: Map<string, number[]>;
     try {
@@ -227,14 +227,20 @@ export class WeeklyCheck {
       else this.log(`${name(w)}: still wrong in Podcast Index after ${tries.get(w)} podpings; no more`);
     }
     open.sort((a, b) => (tries.get(a) ?? 0) - (tries.get(b) ?? 0) || a.album.createdAt - b.album.createdAt);
-    if (open.length > MAX_PER_RUN) this.log(`${open.length} albums need a podping; ${MAX_PER_RUN} now, ${open.length - MAX_PER_RUN} wait for the next week`);
-    return open.slice(0, MAX_PER_RUN);
+    this.log(`${open.length} albums need a podping; at most ${MAX_PER_RUN} in this run`);
+    return open;
   }
 
   private async send(todo: Wrong[], result: WeeklyResult): Promise<void> {
-    for (let i = 0; i < todo.length; i += GROUP) {
-      if (i > 0 && !this.o.dryRun) await this.sleep(GROUP_GAP_MS);
-      const group = todo.slice(i, i + GROUP);
+    let next = 0;
+    let sentBefore = 0;
+    // An album that fails the second look takes no place of the MAX_PER_RUN, or a few dead entries
+    // (no try counted, so first again each week) could keep all others out.
+    while (next < todo.length && result.sent.length < MAX_PER_RUN) {
+      if (result.sent.length > sentBefore && !this.o.dryRun) await this.sleep(GROUP_GAP_MS);
+      sentBefore = result.sent.length;
+      const group = todo.slice(next, next + Math.min(GROUP, MAX_PER_RUN - result.sent.length));
+      next += group.length;
       // Hours can lie between the first look and this one: read both sides again.
       const indexed = await this.readIndex(group.map((w) => w.album));
       const still: Wrong[] = [];
@@ -264,6 +270,7 @@ export class WeeklyCheck {
         this.log(`${name(w)}: ${this.o.dryRun ? 'would podping' : 'podpinged'} ${w.url}`);
       }
     }
+    if (next < todo.length) this.log(`${todo.length - next} albums wait for the next week`);
   }
 
   /** What Podcast Index holds for each album; an album that it does not have is not in the map. */
@@ -303,7 +310,7 @@ export class WeeklyCheck {
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         });
         if (res.status === 200) {
-          const body = (await res.json()) as { feeds?: unknown; found?: unknown } | null;
+          const body = JSON.parse((await readCapped(res)) ?? 'null') as { feeds?: unknown; found?: unknown } | null;
           if (Array.isArray(body?.feeds)) return body.feeds as Record<string, unknown>[];
           // None of the guids is known: { status: "false", found: 0 }, with no list (seen 2026-12-26).
           if (body?.found === 0) return [];
@@ -378,21 +385,18 @@ function name(w: Wrong): string {
 }
 
 function isWavlakeHttps(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' && (u.hostname === 'wavlake.com' || u.hostname.endsWith('.wavlake.com')) && u.port === '' && !u.username && !u.password;
-  } catch {
-    return false;
-  }
+  if (!isWavlakeHost(raw)) return false;
+  const u = new URL(raw);
+  return u.protocol === 'https:' && u.port === '' && !u.username && !u.password;
 }
 
-/** The body as text, or null when it is larger than MAX_FEED_BYTES. */
+/** The body as text, or null when it is larger than MAX_BODY_BYTES. */
 async function readCapped(res: Response): Promise<string | null> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of res.body ?? []) {
     size += chunk.length;
-    if (size > MAX_FEED_BYTES) return null;
+    if (size > MAX_BODY_BYTES) return null;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString('utf8');

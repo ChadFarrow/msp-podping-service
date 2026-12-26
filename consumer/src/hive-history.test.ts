@@ -43,7 +43,7 @@ test('pages back until the time is reached, and not further', async () => {
 });
 
 test('a broken answer throws: it must not look like "never podpinged"', async () => {
-  for (const bad of [null, {}, { history: 'x' }, { history: [[1, { timestamp: 'nonsense', op: { value: {} } }]] }]) {
+  for (const bad of [null, {}, { history: [] }, { history: 'x' }, { history: [[1, { timestamp: 'nonsense', op: { value: {} } }]] }]) {
     await assert.rejects(ownPodpings(async () => bad, 'chadf', 0), JSON.stringify(bad));
   }
   await assert.rejects(ownPodpings(() => Promise.reject(new Error('all nodes down')), 'chadf', 0), /all nodes down/);

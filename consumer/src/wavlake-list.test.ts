@@ -64,10 +64,14 @@ test('a list that did not come whole rejects', async () => {
     ['not JSON', second((s) => s.onmessage?.({ data: 'x' })), /JSON/],
     ['socket error', second((s) => s.onerror?.({})), /socket error/],
     ['silence', second(() => undefined), /silent/],
+    ['too large', second((s) => s.onmessage?.({ data: `["${'x'.repeat(256 * 1024)}"]` })), /too large/],
     ['one second', relay(Array.from({ length: 150 }, (_, i) => event(i, T0))), /one second/],
   ];
   for (const [what, r, why] of cases) {
     await assert.rejects(listAlbums({ connect: r.connect, silenceMs: 50 }), why, what);
     assert.ok(r.isClosed(), what);
   }
+  // Frames that never stop: the silence timer alone would wait for ever.
+  const busy = second((s) => void (function more() { s.onmessage?.({ data: '["NOTICE"]' }); if (!busy.isClosed()) setTimeout(more, 5); })());
+  await assert.rejects(listAlbums({ connect: busy.connect, totalMs: 100 }), /too long/);
 });
