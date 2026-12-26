@@ -127,6 +127,10 @@ a second run, and **a restart during a run ends that run**, until the next week.
    block looks like it has a Lightning address. On 2026-12-26 the API answered 429 (Retry-After 59
    min) after about 830 single calls from one address, so do not go back to one call an album.
 3. **The live feeds,** 10 s apart, by their naddr URL (no redirect).
+   The first dry run (2026-12-26) found 754 right and 53 wrong. 52 of the 53 stand in Podcast Index as
+   `www.wavlake.com/feed/<uuid>`, last read in 2023 or 2024, 45 of them with no block at all; the nightly
+   check of the Mac mini did not know them. A podping works there: Podcast Index reads the feed within a
+   minute and then stores it as `wavlake.com/feed/<uuid>` (33 sent on 2026-12-18, 3 of them looked at).
 4. **Wrong** = the live channel block has Lightning addresses and no node, and its types, addresses and
    splits are not those of Podcast Index. A gone or unreadable feed is never wrong.
 5. **At most 30 podpings a run,** 10 an hour. Before each group, both sides are read again. The log names
@@ -134,9 +138,9 @@ a second run, and **a restart during a run ends that run**, until the next week.
 
 **Two tries.** An album with two podpings from our account since its last relay event gets no more, only
 `still wrong in Podcast Index after 2 podpings; no more`. The container keeps no state, so the count
-comes from the account's Hive history (`hive-history.ts`); the podpings of the listener count too. If the
-history cannot be read, nothing is sent. An address that changes again with no new event after two
-podpings is therefore only a log line.
+comes from the account's Hive history (`hive-history.ts`); the podpings of the listener count too, and those
+for every URL of the album. If the history cannot be read, nothing is sent. An address that changes
+again with no new event after two podpings is therefore only a log line.
 
 **A 429 (or a 503 from Wavlake) ends the run at once.** Another failure of a Podcast Index call gets one more try.
 

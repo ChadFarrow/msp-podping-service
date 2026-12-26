@@ -288,6 +288,16 @@ test('two podpings since the last event of an album: no third one, a log line; a
   assert.ok(h.logs.some((l) => l.includes(w.albums[0].uuid) && l.includes('after 2 podpings; no more')));
 });
 
+test('the tries count under every URL of the album, also after Podcast Index moved it to another one', async () => {
+  const w = world(2, 2);
+  const [a, b] = w.albums;
+  w.sent.set(`https://www.wavlake.com/feed/${a.uuid}`, [EVENT_SEC + 100]);
+  w.sent.set(`https://wavlake.com/feed/${a.uuid}`, [EVENT_SEC + 90_000]);
+  w.sent.set(`https://example.com/feed/${b.uuid}`, [EVENT_SEC + 100, EVENT_SEC + 200]);
+  w.sent.set('podcast:guid:x', [EVENT_SEC + 100]);
+  assert.deepEqual((await harness(w).check.run()).sent, [oldUrl(b)]);
+});
+
 test('no podping when the Hive history cannot be read', async () => {
   const h = harness(world(2, 2), { history: () => Promise.reject(new Error('all nodes down')) });
   assert.equal((await h.check.run()).finished, false);

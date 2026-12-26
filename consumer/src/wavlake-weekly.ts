@@ -215,7 +215,12 @@ export class WeeklyCheck {
     } catch (err) {
       throw new Stop(`our podpings on Hive cannot be read (${logText(err)}); no podping`);
     }
-    const tries = new Map(wrong.map((w) => [w, (sent.get(w.url) ?? []).filter((t) => t >= w.album.createdAt).length]));
+    // Under every URL of the album: after a podping, Podcast Index can store it under another one
+    // (www.wavlake.com became wavlake.com on 2026-12-18).
+    const urls = [...sent.keys()].filter(isCleanUrl);
+    const count = ({ album }: Wrong): number =>
+      urls.filter((u) => namesAlbum(u, album)).reduce((n, u) => n + (sent.get(u) ?? []).filter((t) => t >= album.createdAt).length, 0);
+    const tries = new Map(wrong.map((w) => [w, count(w)]));
     const open: Wrong[] = [];
     for (const w of wrong) {
       if ((tries.get(w) ?? 0) < MAX_TRIES) open.push(w);
