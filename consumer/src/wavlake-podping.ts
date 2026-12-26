@@ -69,6 +69,8 @@ const MISS_TTL_MS = HOUR_MS;
 const CACHE_MAX = 5000;
 /** Below this share of its Resource Credits, the signing account sends no Wavlake podping. */
 export const RC_FLOOR_PERCENT = 50;
+/** The weekly check stops earlier, so its podpings never take the credits that the listener needs. */
+export const WEEKLY_RC_FLOOR_PERCENT = 60;
 const PI_GAP_MS = 1000;
 /** Tries of one Podcast Index request when it answers 429. */
 const PI_TRIES = 3;
@@ -80,7 +82,7 @@ const PLAIN_URL = /^[\x21-\x7e]+$/;
  * spelling that two URL parsers could read as different hosts or paths), and with no user name
  * or password.
  */
-function isCleanUrl(raw: string): boolean {
+export function isCleanUrl(raw: string): boolean {
   if (!PLAIN_URL.test(raw)) return false;
   let u: URL;
   try {
@@ -109,7 +111,7 @@ function isWavlakeHost(url: string): boolean {
 }
 
 /** A Podcast Index URL is used only when it is a Wavlake URL of this album. */
-function namesAlbum(url: string, album: WavlakeAlbum): boolean {
+export function namesAlbum(url: string, album: WavlakeAlbum): boolean {
   if (url === album.feedUrl) return true;
   if (!isWavlakeHost(url)) return false;
   return new URL(url).pathname.split('/').includes(album.uuid);
@@ -155,6 +157,8 @@ export class WavlakePodpinger {
   private readonly lastSent = new Map<string, number>();
   /** Send times in the last hour, oldest first. */
   private sentTimes: number[] = [];
+  /** The same for sendKnown(): kept apart, so the weekly check never makes a changed album wait. */
+  private knownTimes: number[] = [];
   private readonly lookups = new Map<string, { url: string | null; at: number }>();
 
   constructor(opts: PodpingerOptions) {
@@ -225,10 +229,32 @@ export class WavlakePodpinger {
       this.sentTimes = this.sentTimes.filter((t) => this.now() - t < HOUR_MS);
     }
 
-    if (!(await this.enoughCredits(album))) return;
+    if (!(await this.enoughCredits(album, RC_FLOOR_PERCENT))) return;
+    await this.post(album, url, this.sentTimes);
+  }
 
+  /**
+   * One podping for a URL that the caller already found in Podcast Index and checked (the weekly
+   * check). It does not go through the queue and does not count for its cap, so it never delays
+   * the podping of a changed album; but it needs a free place under that cap itself. Never throws.
+   */
+  async sendKnown(album: WavlakeAlbum, url: string): Promise<'sent' | 'recent' | 'busy' | 'low-credits' | 'refused'> {
+    if (!this.enabled || !isCleanUrl(url) || !namesAlbum(url, album)) return 'refused';
+    const recent = (t: number): boolean => this.now() - t < HOUR_MS;
+    this.knownTimes = this.knownTimes.filter(recent);
+    if (this.sentTimes.filter(recent).length + this.knownTimes.length >= this.maxPerHour) return 'busy';
+    if (!(await this.enoughCredits(album, WEEKLY_RC_FLOOR_PERCENT, true))) return 'low-credits';
+    // Read after the wait for the credits: the listener can have sent this album meanwhile.
+    const last = this.lastSent.get(album.uuid);
+    if (last !== undefined && this.now() - last < this.perAlbumMs) return 'recent';
+    return (await this.post(album, url, this.knownTimes)) ? 'sent' : 'refused';
+  }
+
+  /** The GET to hivepinger. True (and remembered in `times`) when it took the podping. */
+  private async post(album: WavlakeAlbum, url: string, times: number[]): Promise<boolean> {
     const query = new URLSearchParams({ url, reason: 'update', medium: 'music', detailed_response: 'true' });
     let status: number | string;
+    let ok = false;
     try {
       const res = await this.fetchImpl(`${this.hivepingerUrl}/?${query.toString()}`, {
         headers: { 'User-Agent': USER_AGENT },
@@ -245,26 +271,32 @@ export class WavlakePodpinger {
         this.lastSent.delete(album.uuid);
         this.lastSent.set(album.uuid, at);
         if (this.lastSent.size > CACHE_MAX) this.lastSent.delete(this.lastSent.keys().next().value as string);
-        this.sentTimes.push(at);
+        times.push(at);
+        ok = true;
       }
     } catch (err) {
       status = `error ${logText(err)}`;
     }
     this.log(`[wavlake] ${album.uuid} podping ${status} ${url}`);
+    return ok;
   }
 
-  /** False (logged) when the signing account is below the Resource Credits floor. */
-  private async enoughCredits(album: WavlakeAlbum): Promise<boolean> {
-    if (!this.rcPercent) return true;
+  /**
+   * False (logged) when the signing account is below `floor` % of its Resource Credits. When they
+   * cannot be read: true, but false with `strict`.
+   */
+  private async enoughCredits(album: WavlakeAlbum, floor: number, strict = false): Promise<boolean> {
+    if (!this.rcPercent) return !strict;
     let pct: number | null;
     try {
       pct = await this.rcPercent();
     } catch (err) {
-      this.log(`[wavlake] Resource Credits read failed (${logText(err)}); podping anyway`);
-      return true;
+      this.log(`[wavlake] Resource Credits read failed (${logText(err)}); ${strict ? 'no podping' : 'podping anyway'}`);
+      return !strict;
     }
-    if (pct === null || !Number.isFinite(pct) || pct >= RC_FLOOR_PERCENT) return true;
-    this.log(`[wavlake] ${album.uuid}: Resource Credits at ${pct.toFixed(1)} % (floor ${RC_FLOOR_PERCENT} %); no podping`);
+    if (pct === null || !Number.isFinite(pct)) return !strict;
+    if (pct >= floor) return true;
+    this.log(`[wavlake] ${album.uuid}: Resource Credits at ${pct.toFixed(1)} % (floor ${floor} %); no podping`);
     return false;
   }
 

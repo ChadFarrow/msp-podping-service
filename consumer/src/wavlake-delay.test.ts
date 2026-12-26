@@ -146,3 +146,15 @@ test('each waiting album is one log line with the time of its action', () => {
   h.delay.add(album(1, S0));
   assert.ok(h.logs.some((l) => l.includes('2026-12-18T14:05:00Z')), JSON.stringify(h.logs));
 });
+
+test('has() is true only while a version of the album waits', () => {
+  let fire = (): void => undefined;
+  const delay = new AlbumDelay({ onDue: () => undefined, now: () => T0, setTimer: (fn) => void (fire = fn), clearTimer: () => undefined, log: () => undefined });
+  const a = album(1, S0);
+  assert.equal(delay.has(a), false);
+  delay.add(a);
+  assert.equal(delay.has(album(1, S0 - 500)), true);
+  assert.equal(delay.has(album(2, S0)), false);
+  fire();
+  assert.equal(delay.has(a), false);
+});

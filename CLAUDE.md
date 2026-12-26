@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 1. **Pusher** (original): receives HTTP podping requests from [MSP 2.0](https://github.com/ChadFarrow/MSP-2.0), validates a shared bearer token, and forwards to hivepinger, which broadcasts `podping` `custom_json` ops to the Hive blockchain. With `GOSSIP_SIGNING_KEY` set, each podping written to Hive is also broadcast on the podping **gossip network** by a bundled `gossip-writer` (see *Gossip Writer* below).
 2. **Consumer** (added later): tails the Hive blockchain for `pp_music_*` podpings (from *any* signer, not just MSP), and forwards them to [stablekraft-app](https://github.com/ChadFarrow/stablekraft-app) so it can refresh its music-feed database in near-real-time.
-3. **Wavlake relay listener** (in the consumer, since 2026-12-17): Wavlake sends no podpings, so the consumer also reads album releases (kind 34139, `t=album`) from `wss://relay.wavlake.com`. For each changed album it waits 2 h 5 min (Wavlake's cache can serve the old feed for 2 h), then makes stablekraft-app refresh it (by its naddr feed URL) and sends one podping (through hivepinger) for the URL that Podcast Index holds. **Read `docs/wavlake-relay.md` before you change any of it.**
+3. **Wavlake relay listener** (in the consumer, since 2026-12-17): Wavlake sends no podpings, so the consumer also reads album releases (kind 34139, `t=album`) from `wss://relay.wavlake.com`. For each changed album it waits 2 h 5 min (Wavlake's cache can serve the old feed for 2 h), then makes stablekraft-app refresh it (by its naddr feed URL) and sends one podping (through hivepinger) for the URL that Podcast Index holds. Every Monday at 08:00 UTC it also compares each album's live payment block with Podcast Index and podpings the wrong ones, at most 30. **Read `docs/wavlake-relay.md` before you change any of it.**
 4. **Viewer** (`viewer/`, separate Railway service + `pp_database` Postgres plugin): tails the whole Hive podping firehose into Postgres, enriches feeds via Podcast Index, and serves a search + live-SSE API/UI (destined for `pp.musicsideproject.com`). It keeps a disposable ~30-day rolling cache of podpings. See `viewer/README.md` for its own deploy + tuning docs.
 
 The pusher and consumer share **one container** (the Dockerfile/entrypoint at repo root). The viewer is a **second, independent Railway service** rooted at `viewer/` with its own Postgres plugin — it does not run in the pusher/consumer container.
@@ -66,7 +66,8 @@ The first three run in the background under a single bash entrypoint; `wait -n` 
 │   ├── package.json
 │   ├── tsconfig.json
 │   ├── src/index.ts        # Hive block stream → classifier → stablekraft-app HTTP poster
-│   └── src/wavlake-*.ts    # Wavlake relay listener → stablekraft refresh + podping (docs/wavlake-relay.md)
+│   ├── src/wavlake-*.ts    # Wavlake relay listener → stablekraft refresh + podping; the weekly check (docs/wavlake-relay.md)
+│   └── src/hive-history.ts # our own podpings, from the Hive account history
 ├── viewer/                 # SEPARATE Railway service: Hive firehose → Postgres → search API/UI
 │   ├── package.json
 │   ├── src/                # collector/enricher/pruner/api workers, backfill.ts, config, db, schema.sql
@@ -163,6 +164,7 @@ None of the processes is PID 1 anymore — bash is. Don't add `exec` to any of t
 | `PODCASTINDEX_API_KEY` + `PODCASTINDEX_API_SECRET` | No | The Podcast Index pair (key starts `BHCP6U`; copies listed in vibe-kit `secrets-map.md`). Needed for the Wavlake podpings; without it they stay off. |
 | `CONSUMER_WAVLAKE_ENABLED` | No | `false` turns the Wavlake relay listener off (no refreshes, no podpings). Default on. |
 | `CONSUMER_WAVLAKE_PODPING` | No | `false` turns only the Wavlake podpings off. Default on. |
+| `CONSUMER_WAVLAKE_WEEKLY` | No | `false` turns only the weekly check off (Mondays 08:00 UTC, at most 30 podpings). Default on. A restart during a run ends it until the next Monday. |
 | `CONSUMER_WAVLAKE_REWIND_SECONDS` | No | How far back the first relay request after a start reaches. Default `10800`, at most `86400`. Keep it longer than the wait (7500), or a restart loses the waiting albums. |
 | `GOSSIP_SIGNING_KEY` | No | 64 hex chars (`openssl rand -hex 32`). The gossip publisher's ed25519 secret key. Unset → gossip off. **Never change it once its pubkey is trusted.** |
 | `GOSSIP_ENABLED` | No | Set to `false` to turn gossip off without removing the key. Default `true`. |
@@ -282,7 +284,7 @@ After rendering, the `__PLACEHOLDER__` tokens are replaced with literal values. 
 
 | Files | Read first |
 |---|---|
-| `consumer/src/wavlake-*.ts`, `nostr-event.ts`, `podcast-index.ts`, the Wavlake parts of `index.ts` | `docs/wavlake-relay.md` |
+| `consumer/src/wavlake-*.ts`, `weekly-dry-run.ts`, `hive-history.ts`, `nostr-event.ts`, `podcast-index.ts`, the Wavlake parts of `index.ts` | `docs/wavlake-relay.md` |
 
 ## Consumer Design
 
@@ -293,7 +295,7 @@ The Hive path is `consumer/src/index.ts`. Runtime deps: `@hiveio/dhive`, and `@n
 - **Block stream**: `client.blockchain.getBlocks({ from, mode: Irreversible })` — irreversible mode lags head by ~45 seconds but eliminates fork/reorg handling. Music-feed refresh tolerates a minute of latency fine.
 - **Rewind**: on boot, reads `last_irreversible_block_num` from `get_dynamic_global_properties`, subtracts `CONSUMER_REWIND_BLOCKS`, starts streaming from there. Processed `tx id`s are kept in an in-memory bounded LRU (`MAX_DEDUP_SIZE = 5000`) so replays during the rewind window are no-ops.
 - **Persistence: none.** If the container is down more than the rewind window (~10 min by default), podpings in the gap are lost. Acceptable for a music cache. Bump `CONSUMER_REWIND_BLOCKS` or add a Railway Volume + checkpoint file if that changes.
-- **Filter**: `op[0] === 'custom_json' && op[1].id.startsWith('pp_music_')`. Accepts future variants like `pp_music_liveitem` — do not narrow to exact-string match.
+- **Filter**: `op[0] === 'custom_json'` and an id that starts with `pp_music_` or `pp_podcast_`. Accepts future variants like `pp_music_liveitem` — do not narrow to exact-string match.
 - **Classification per tx**: decode `op[1].json` into `{ iris: string[] }`. For each iri (URL or `podcast:guid:<guid>`):
   - If stablekraft-app already tracks it (`GET /api/feeds/exists`) → `POST /api/feeds/refresh-by-url` with the podping's URL, or for a guid iri the `url` that `exists` returned (no `url` → logged skip)
   - Else if the podping's `required_posting_auths[0]` (lowercased) === `HIVE_ACCOUNT_NAME.toLowerCase()` → `POST /api/feeds` with `type: 'album'`
@@ -342,7 +344,7 @@ If MSP still has the old token during the redeploy window, its podping calls wil
 
 **Consumer only** (stop reacting to Hive): set `CONSUMER_ENABLED=false` on Railway. The consumer boots idle. Pusher and Caddy keep working.
 
-**Wavlake only**: `CONSUMER_WAVLAKE_PODPING=false` stops the Wavlake podpings; `CONSUMER_WAVLAKE_ENABLED=false` stops the whole relay listener. The Hive path keeps working.
+**Wavlake only**: `CONSUMER_WAVLAKE_WEEKLY=false` stops the weekly check; `CONSUMER_WAVLAKE_PODPING=false` stops all Wavlake podpings; `CONSUMER_WAVLAKE_ENABLED=false` stops the whole relay listener. The Hive path keeps working.
 
 **On-demand gossip only** (back to an always-on writer): set `GOSSIP_MODE=always`, or delete `GOSSIP_MODE`, on Railway.
 

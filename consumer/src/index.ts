@@ -5,6 +5,9 @@ import { wavlakeConfig } from './wavlake-config.js';
 import { WavlakeRelayClient } from './wavlake-relay.js';
 import { AlbumDelay, WAVLAKE_DELAY_SEC } from './wavlake-delay.js';
 import { StablekraftRefresher } from './wavlake-refresher.js';
+import { listAlbums } from './wavlake-list.js';
+import { ownPodpings } from './hive-history.js';
+import { WeeklyCheck } from './wavlake-weekly.js';
 import { RC_FLOOR_PERCENT, WavlakePodpinger, isOwnWavlakePodping } from './wavlake-podping.js';
 
 const {
@@ -307,6 +310,19 @@ function startWavlake(): void {
     onAlbum: album => delay.add(album),
   });
   client.start();
+
+  if (!cfg.weekly.enabled) {
+    console.log(`[wavlake-weekly] off: ${cfg.weekly.reason}`);
+    return;
+  }
+  new WeeklyCheck({
+    piKey: cfg.podping.key,
+    piSecret: cfg.podping.secret,
+    list: listAlbums,
+    history: since => ownPodpings(params => hive.call('account_history_api', 'get_account_history', params), mspAccount, since),
+    podpinger,
+    waiting: album => delay.has(album),
+  }).start();
 }
 
 // Boot. Required-env issues idle the consumer rather than dying, so a

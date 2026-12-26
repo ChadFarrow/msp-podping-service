@@ -73,6 +73,11 @@ export class AlbumDelay {
     }
   }
 
+  /** True while a version of this album waits here: its podping is still to come. */
+  has(album: WavlakeAlbum): boolean {
+    return this.waiting.has(`${album.pubkey}:${album.uuid}`);
+  }
+
   private fire(address: string, album: WavlakeAlbum): void {
     this.waiting.delete(address);
     try {

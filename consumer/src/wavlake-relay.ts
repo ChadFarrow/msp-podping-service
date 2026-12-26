@@ -84,7 +84,7 @@ const NO_SUCH_ID = '0'.repeat(64);
 
 const ALBUM_FILTER = { kinds: [WAVLAKE_ALBUM_KIND], '#t': ['album'] };
 
-function defaultConnect(url: string): RelaySocket {
+export function defaultConnect(url: string): RelaySocket {
   // Node 24's WebSocket (undici) takes request headers, so the upgrade carries USER_AGENT.
   const Ctor = (globalThis as unknown as { WebSocket: new (url: string, init: unknown) => RelaySocket }).WebSocket;
   return new Ctor(url, { headers: { 'User-Agent': USER_AGENT } });
