@@ -3,7 +3,7 @@
  * answer, in one form, so that the weekly check (wavlake-weekly.ts) can compare the two.
  *
  * Only the channel's block counts: Wavlake writes no block in its items. The XML is outside
- * text of up to MAX_FEED_BYTES, so every step is one pass over it (indexOf, or a regular
+ * text of up to MAX_BODY_BYTES, so every step is one pass over it (indexOf, or a regular
  * expression with nothing to backtrack into). A feed that does not read cleanly gives null,
  * and the caller sends nothing for it.
  */

@@ -110,7 +110,8 @@ interface Wrong {
   album: WavlakeAlbum;
   url: string;
 }
-type Live = { ok: true; block: Recipient[] } | { ok: false; why: string; gone: boolean };
+/** gone: 404 or 410. refused: an address that is never read. failed: Wavlake or the network did not answer well. */
+type Live = { ok: true; block: Recipient[] } | { ok: false; why: string; kind: 'gone' | 'refused' | 'failed' };
 
 export interface WeeklyResult {
   finished: boolean;
@@ -129,6 +130,8 @@ export class WeeklyCheck {
   private slot = 0;
   private lastPi = Number.NEGATIVE_INFINITY;
   private lastFeed = Number.NEGATIVE_INFINITY;
+  /** Feed reads in a row that failed. */
+  private failedReads = 0;
 
   constructor(opts: WeeklyOptions) {
     this.o = opts;
@@ -177,6 +180,7 @@ export class WeeklyCheck {
 
   private async work(result: WeeklyResult): Promise<void> {
     this.checkTime();
+    this.failedReads = 0;
     const all = await this.o.list();
     const albums = all.filter((a) => !this.withListener(a) && a.podcastGuid !== null);
     this.log(`${all.length} albums on the relay; ${albums.length} to compare`);
@@ -185,19 +189,15 @@ export class WeeklyCheck {
 
     const wrong: Wrong[] = [];
     const n = { right: 0, notMoved: 0, gone: 0, unread: 0 };
-    let failed = 0;
     for (const album of albums) {
       const pi = indexed.get(album);
       if (!pi) continue;
       const live = await this.readLive(album.feedUrl);
       if (!live.ok) {
-        if (live.gone) n.gone++;
+        if (live.kind === 'gone') n.gone++;
         else n.unread++;
-        failed = live.gone ? 0 : failed + 1;
-        if (failed >= FAIL_STREAK) throw new Stop(`${failed} feed reads in a row failed (${live.why})`);
         continue;
       }
-      failed = 0;
       if (!isMoved(live.block)) n.notMoved++;
       else if (blockKey(live.block) === blockKey(pi.block)) n.right++;
       else wrong.push({ album, url: pi.url });
@@ -328,12 +328,20 @@ export class WeeklyCheck {
     }
   }
 
-  /** One live feed. Each redirect is followed by hand, on https and wavlake.com only. */
+  /** One live feed. FAIL_STREAK failures in a row end the run, in the first look and in the second. */
   private async readLive(from: string): Promise<Live> {
+    const live = await this.fetchLive(from);
+    if (live.ok || live.kind === 'gone') this.failedReads = 0;
+    else if (live.kind === 'failed' && ++this.failedReads >= FAIL_STREAK) throw new Stop(`${this.failedReads} feed reads in a row failed (${live.why})`);
+    return live;
+  }
+
+  /** Each redirect is followed by hand, on https and wavlake.com only. */
+  private async fetchLive(from: string): Promise<Live> {
     let url = from;
-    const failed = (why: string): Live => ({ ok: false, why, gone: false });
+    const failed = (why: string): Live => ({ ok: false, why, kind: 'failed' });
     for (let hop = 0; hop < MAX_HOPS; hop++) {
-      if (!isWavlakeHttps(url)) return failed('a redirect leaves wavlake.com');
+      if (!isWavlakeHttps(url)) return { ok: false, why: 'not https on wavlake.com', kind: 'refused' };
       await this.pause(this.lastFeed + (this.o.feedGapMs ?? FEED_GAP_MS));
       this.lastFeed = this.now();
       try {
@@ -349,7 +357,7 @@ export class WeeklyCheck {
         }
         await res.body?.cancel();
         if (res.status === 429 || res.status === 503) throw new Stop(`Wavlake answered HTTP ${res.status}`);
-        if (res.status === 404 || res.status === 410) return { ok: false, why: `HTTP ${res.status}`, gone: true };
+        if (res.status === 404 || res.status === 410) return { ok: false, why: `HTTP ${res.status}`, kind: 'gone' };
         const location = res.headers.get('location');
         if (![301, 302, 303, 307, 308].includes(res.status) || !location) return failed(`HTTP ${res.status}`);
         url = new URL(location, url).href;

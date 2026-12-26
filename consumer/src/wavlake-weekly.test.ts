@@ -285,6 +285,14 @@ test('ten feed reads in a row that fail end the run', async () => {
   const h = harness(w);
   assert.equal((await h.check.run()).finished, false);
   assert.equal(h.feeds().length, 10);
+
+  // Wavlake fails only after the first look: the second look stops the same way.
+  const v = world(30, 30);
+  let reads = 0;
+  const late = harness(v, { reply: (url) => (url.includes('wavlake.com') && ++reads > 30 ? new Response('', { status: 500 }) : undefined) });
+  assert.equal((await late.check.run()).finished, false);
+  assert.equal(late.feeds().length, 40);
+  assert.equal(late.podpings.length, 0);
 });
 
 test('a redirect out of wavlake.com is not followed', async () => {
