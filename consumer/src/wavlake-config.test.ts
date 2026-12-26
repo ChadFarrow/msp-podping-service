@@ -41,3 +41,12 @@ test('CONSUMER_WAVLAKE_REWIND_SECONDS is read, and kept between 0 and 24 hours',
   assert.equal(wavlakeConfig({ CONSUMER_WAVLAKE_REWIND_SECONDS: '-5' }).rewindSec, 0);
   assert.equal(wavlakeConfig({ CONSUMER_WAVLAKE_REWIND_SECONDS: 'abc' }).rewindSec, 10_800);
 });
+
+test('CONSUMER_WAVLAKE_WEEKLY=false turns only the weekly check off; it also needs the podpings', () => {
+  assert.deepEqual(wavlakeConfig({ ...KEYS }).weekly, { enabled: true, reason: '' });
+  const off = wavlakeConfig({ ...KEYS, CONSUMER_WAVLAKE_WEEKLY: ' False ' });
+  assert.equal(off.weekly.enabled, false);
+  assert.match(off.weekly.reason, /CONSUMER_WAVLAKE_WEEKLY/);
+  assert.equal(off.podping.enabled, true);
+  for (const env of [{}, { ...KEYS, CONSUMER_WAVLAKE_PODPING: 'false' }]) assert.equal(wavlakeConfig(env).weekly.enabled, false);
+});

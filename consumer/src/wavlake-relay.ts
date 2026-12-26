@@ -76,7 +76,7 @@ const HEARTBEAT_EVERY_MS = 5 * 60_000;
 const HEARTBEAT_TIMEOUT_MS = 60_000;
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 5 * 60_000;
-const MAX_MESSAGE_CHARS = 256 * 1024;
+export const MAX_MESSAGE_CHARS = 256 * 1024;
 const SEEN_IDS_MAX = 5000;
 /** The newest created_at per address (pubkey + d). */
 const LATEST_BY_ADDRESS_MAX = 20_000;
@@ -84,7 +84,7 @@ const NO_SUCH_ID = '0'.repeat(64);
 
 const ALBUM_FILTER = { kinds: [WAVLAKE_ALBUM_KIND], '#t': ['album'] };
 
-function defaultConnect(url: string): RelaySocket {
+export function defaultConnect(url: string): RelaySocket {
   // Node 24's WebSocket (undici) takes request headers, so the upgrade carries USER_AGENT.
   const Ctor = (globalThis as unknown as { WebSocket: new (url: string, init: unknown) => RelaySocket }).WebSocket;
   return new Ctor(url, { headers: { 'User-Agent': USER_AGENT } });

@@ -6,6 +6,8 @@
  * - CONSUMER_WAVLAKE_PODPING=false: the listener still refreshes stablekraft, but
  *   sends no podpings. Podpings also stay off without PODCASTINDEX_API_KEY and
  *   PODCASTINDEX_API_SECRET (needed to find the URL that Podcast Index holds).
+ * - CONSUMER_WAVLAKE_WEEKLY=false: no weekly check (wavlake-weekly.ts). It is also off
+ *   whenever the listener or its podpings are off.
  * - CONSUMER_WAVLAKE_REWIND_SECONDS: how far back the first relay request after a
  *   start reaches (default 10800, at most 86400). It must be longer than
  *   WAVLAKE_DELAY_SEC (7500): the albums that wait are in memory only, and after a
@@ -15,6 +17,7 @@ export interface WavlakeConfig {
   enabled: boolean;
   rewindSec: number;
   podping: { enabled: boolean; reason: string; key: string; secret: string };
+  weekly: { enabled: boolean; reason: string };
 }
 
 const DEFAULT_REWIND_SEC = 3 * 60 * 60;
@@ -35,9 +38,12 @@ export function wavlakeConfig(env: Record<string, string | undefined>): WavlakeC
   if (isOff(env.CONSUMER_WAVLAKE_PODPING)) reason = 'CONSUMER_WAVLAKE_PODPING=false';
   else if (!key || !secret) reason = 'PODCASTINDEX_API_KEY or PODCASTINDEX_API_SECRET is not set';
 
+  const weeklyReason = isOff(env.CONSUMER_WAVLAKE_WEEKLY) ? 'CONSUMER_WAVLAKE_WEEKLY=false' : reason;
+
   return {
     enabled: !isOff(env.CONSUMER_WAVLAKE_ENABLED),
     rewindSec,
     podping: { enabled: reason === '', reason, key, secret },
+    weekly: { enabled: weeklyReason === '', reason: weeklyReason },
   };
 }

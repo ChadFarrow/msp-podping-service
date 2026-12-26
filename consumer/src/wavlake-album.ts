@@ -94,6 +94,37 @@ export function naddrEncode(kind: number, pubkeyHex: string, identifier: string)
   return bech32Encode('naddr', tlv);
 }
 
+/**
+ * True when `naddr` names this release: its kind, author and `d`, in whatever order its TLVs stand
+ * (one feed in Podcast Index has the kind first, 2026-12-26). The checksum must be right.
+ */
+export function naddrNames(naddr: string, album: Pick<WavlakeAlbum, 'pubkey' | 'uuid'>): boolean {
+  if (!naddr.startsWith('naddr1') || naddr.length > 1000) return false;
+  const words = [...naddr.slice(6)].map((c) => CHARSET.indexOf(c));
+  if (words.length < 6 || words.includes(-1) || polymod([...hrpExpand('naddr'), ...words]) !== 1) return false;
+  const bytes: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const w of words.slice(0, -6)) {
+    acc = ((acc << 5) | w) & 0xfff;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((acc >> bits) & 0xff);
+    }
+  }
+  const tlv = new Map<number, string>();
+  for (let i = 0; i + 2 <= bytes.length; i += 2 + bytes[i + 1]) {
+    // The first of each type counts; only a relay hint (type 1) can come more than once.
+    if (!tlv.has(bytes[i])) tlv.set(bytes[i], Buffer.from(bytes.slice(i + 2, i + 2 + bytes[i + 1])).toString('hex'));
+  }
+  return (
+    tlv.get(0) === Buffer.from(album.uuid, 'utf8').toString('hex') &&
+    tlv.get(2) === album.pubkey &&
+    tlv.get(3) === WAVLAKE_ALBUM_KIND.toString(16).padStart(8, '0')
+  );
+}
+
 // ---- bech32 (BIP-173), without the 90-character limit, as NIP-19 uses it ----
 
 const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';

@@ -46,6 +46,7 @@ All three processes are supervised via `wait -n` + `trap 'kill 0'`: any crash te
    - `CONSUMER_ENABLED` (optional) — set to `false` to keep the consumer idle on boot without a rebuild. Default `true`.
    - `PODCASTINDEX_API_KEY` + `PODCASTINDEX_API_SECRET` (optional) — the Podcast Index pair; the Wavlake podpings need it to find the URL that Podcast Index holds.
    - `CONSUMER_WAVLAKE_ENABLED` / `CONSUMER_WAVLAKE_PODPING` (optional) — set to `false` to turn off the Wavlake relay listener, or only its podpings. Default on. See `docs/wavlake-relay.md`.
+   - `CONSUMER_WAVLAKE_WEEKLY` (optional) — set to `false` to turn off the weekly check that podpings Wavlake albums whose payment block is out of date in Podcast Index (Mondays 08:00 UTC, at most 30 podpings). Default on. See `docs/wavlake-relay.md`.
    - `GOSSIP_SIGNING_KEY` (optional) — turns on the gossip broadcast. Generate once with `openssl rand -hex 32` and never change it (see *Gossip* below).
    - `GOSSIP_ENABLED` (optional) — set to `false` to turn gossip off but keep the key. Default `true`.
    - `GOSSIP_MODE` (optional) — `always` (default) or `on-demand`: the writer runs only while a podping is in flight (see *Gossip* below).

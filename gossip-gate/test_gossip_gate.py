@@ -236,13 +236,13 @@ class TestGossipGate(GateTest):
         self.gate.wait()
 
         def gone():
+            # Reaped before the open (FileNotFoundError) or between the open and the read
+            # (ProcessLookupError, seen in CI 2026-12-26); a zombie, not yet reaped, is gone too.
             try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
+                with open(f"/proc/{pid}/stat") as f:
+                    return f.read().split(") ", 1)[1].startswith("Z")
+            except (FileNotFoundError, ProcessLookupError):
                 return True
-            # A zombie (dead, not yet reaped) counts as gone.
-            with open(f"/proc/{pid}/stat") as f:
-                return f.read().split(") ", 1)[1].startswith("Z")
 
         wait_for(gone, 5, "the writer to die with the gate")
 

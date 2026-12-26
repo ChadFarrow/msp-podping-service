@@ -10,6 +10,7 @@ Podcast Index and every podping listener read it again.
 Code: `consumer/src/wavlake-relay.ts` (the subscription), `wavlake-album.ts` (the filter and the
 feed URL), `nostr-event.ts` (id and signature), `wavlake-refresher.ts` (stablekraft),
 `wavlake-delay.ts` (the wait before both), `wavlake-podping.ts` (Podcast Index lookup and podping), `wavlake-config.ts` (switches),
+`wavlake-weekly.ts` (the weekly check, with `wavlake-list.ts`, `wavlake-value.ts` and `hive-history.ts`),
 wired in `index.ts`. Each rule below has a test in the matching `*.test.ts`.
 
 ## What Wavlake publishes
@@ -76,7 +77,7 @@ keeps old forms (`wavlake.com/feed/<uuid>`, `wavlake.com/feed/music/<uuid>`, the
 new releases). Lookup: `podcasts/byguid` with the `i` tag's guid, then `podcasts/byfeedurl`
 for each form. A URL is used only when it is printable ASCII (no space, no control character),
 in its own parsed form (`new URL(u).href === u`, so no `\` or `..`) with no user name, is on wavlake.com (or a subdomain) and names the album (a path segment equal to its UUID, or
-exactly its naddr URL). No match: no podping, one log line. Results are cached (hit 6 h, miss
+an naddr with its kind, author and `d`, in any order: one feed has the kind first). No match: no podping, one log line. Results are cached (hit 6 h, miss
 1 h). The lookups go out one a second at most; a 429 waits its Retry-After (60 s without one),
 and after three 429s the lookup fails (no podping, nothing cached).
 
@@ -102,7 +103,55 @@ they all run as root in one container, so a per-process environment would not ke
 **No loop, no double refresh:** our podping comes back through the Hive tail about a minute
 later, signed by the MSP account. `handleIri` skips every podping from the MSP account for a
 wavlake.com URL (`isOwnWavlakePodping`): MSP never publishes a Wavlake feed, the relay path
-already refreshed the album, and the Hive path must not import it.
+already refreshed the album, and the Hive path must not import it. **Not covered:** the weekly check
+sends only the podping and does not refresh stablekraft-app, so an address that changed with no relay
+event stays old there until stablekraft reads the feed for another reason.
+
+## The weekly check (wavlake-weekly.ts)
+
+A feed can change with no new relay event: an artist's new Lightning address, or an album that
+moved before the listener existed. On 2026-12-26, 212 of the 757 moved albums were wrong in
+Podcast Index (211 old keysend nodes, 1 old address). One podping each made all 212 right. So the
+consumer looks by itself once a week (Chad, 2026-12-26).
+
+**When:** Monday 08:00 UTC, about 2 h 45 min of reading, then up to three groups of podpings an hour
+apart. Never from Wednesday 16:00 to Thursday 01:00 in New York. A run starts only when the slot
+passes while the process runs: a start or a restart waits for the next Monday. So a deploy cannot start
+a second run, and **a restart during a run ends that run**, until the next week.
+
+1. **The list** is Wavlake's relay: every kind 34139 album (1,026 in 11 requests), each with its
+   podcast:guid. All 757 moved feeds of the Mac mini's nightly feed check were in it, and an
+   album that moves later is in the next list. A list that did not come whole ends the run.
+2. **Podcast Index:** `POST podcasts/batch/byguid`, 20 guids a call, 30 s apart: 52 calls. The answer
+   holds at most 26 feeds, however many guids you send. Its block is `valueBlock`, a JSON text. A batch
+   with no known guid answers 200 with `found: 0` and no `feeds`. The calls for one feed give `value`,
+   with an extra 1 % row (podcastindex@getalby.com) that no feed has: it is left out, or every old
+   block looks like it has a Lightning address. On 2026-12-26 the API answered 429 (Retry-After 59
+   min) after about 830 single calls from one address, so do not go back to one call an album.
+3. **The live feeds,** 10 s apart, by their naddr URL (no redirect).
+   The first dry run (2026-12-26) found 754 right and 53 wrong. 52 of the 53 stand in Podcast Index as
+   `www.wavlake.com/feed/<uuid>`, last read in 2023 or 2024, 45 of them with no block at all; the nightly
+   check of the Mac mini did not know them. A podping works there: Podcast Index reads the feed within a
+   minute and then stores it as `wavlake.com/feed/<uuid>` (33 sent on 2026-12-18, 3 of them looked at).
+4. **Wrong** = the live channel block has Lightning addresses and no node, and its types, addresses and
+   splits are not those of Podcast Index. A gone or unreadable feed is never wrong.
+5. **At most 30 podpings a run,** 10 an hour. Before each group, both sides are read again; an album
+   that fails this second look takes no place of the 30. The log says how many wait for the next week.
+
+**Two tries.** An album with two podpings from our account since its last relay event gets no more, only
+`still wrong in Podcast Index after 2 podpings; no more`. The container keeps no state, so the count
+comes from the account's Hive history (`hive-history.ts`); the podpings of the listener count too, and those
+for every URL of the album. If the history cannot be read, nothing is sent. An address that changes
+again with no new event after two podpings is therefore only a log line.
+
+**A 429 (or a 503 from Wavlake) ends the run at once.** Another failure of a Podcast Index call gets one more try.
+
+**The normal podpings go first.** The weekly ones do not use the listener's queue or its 30 an hour
+(`WavlakePodpinger.sendKnown`), and stop below 60 % Resource Credits, where the listener goes on to 50 %. An
+album that waits in the listener, or changed in the last 3 hours, is left to it.
+
+**Dry run:** `npm run weekly-dry-run` in `consumer/` (after `npm run build`, with the Podcast Index pair in the
+environment) does one run on live data and prints what it would send. It has no path to hivepinger.
 
 ## Catch-up and liveness (wavlake-relay.ts)
 
@@ -136,6 +185,11 @@ already refreshed the album, and the Hive path must not import it.
 [wavlake] <uuid>: not in Podcast Index; no podping
 [wavlake] <uuid>: Resource Credits at 42.0 % (floor 50 %); no podping
 [wavlake] relay closed (code 1006); reconnect #1 in 1s
+[wavlake-weekly] on; next run 2026-12-28T08:00:00.000Z (Mondays; at most 30 podpings a run)
+[wavlake-weekly] 700 right, 2 wrong, 60 not moved, 9 gone, 0 not readable
+[wavlake-weekly] <uuid> "<title>": podpinged https://wavlake.com/feed/<uuid>
+[wavlake-weekly] stopped: Podcast Index answered HTTP 429; the rest waits for the next week
+[wavlake-weekly] done: 2 wrong, 2 sent
 [<txid>] own wavlake podping, skip: https://wavlake.com/feed/<uuid>
 ```
 
@@ -145,6 +199,7 @@ already refreshed the album, and the Hive path must not import it.
 |---|---|
 | `CONSUMER_WAVLAKE_ENABLED=false` | No relay listener: no refreshes, no podpings. |
 | `CONSUMER_WAVLAKE_PODPING=false` | Refreshes go on; no podpings. |
+| `CONSUMER_WAVLAKE_WEEKLY=false` | No weekly check. It is also off when the listener or its podpings are off. |
 | `CONSUMER_WAVLAKE_REWIND_SECONDS` | Boot rewind, 0 to 86400 (default 10800). Keep it longer than the wait (7500), or a restart loses the waiting albums. |
 
 A change restarts the container with the same image; no code deploy.
