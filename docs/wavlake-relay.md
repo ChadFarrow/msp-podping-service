@@ -77,7 +77,7 @@ keeps old forms (`wavlake.com/feed/<uuid>`, `wavlake.com/feed/music/<uuid>`, the
 new releases). Lookup: `podcasts/byguid` with the `i` tag's guid, then `podcasts/byfeedurl`
 for each form. A URL is used only when it is printable ASCII (no space, no control character),
 in its own parsed form (`new URL(u).href === u`, so no `\` or `..`) with no user name, is on wavlake.com (or a subdomain) and names the album (a path segment equal to its UUID, or
-exactly its naddr URL). No match: no podping, one log line. Results are cached (hit 6 h, miss
+an naddr with its kind, author and `d`, in any order: one feed has the kind first). No match: no podping, one log line. Results are cached (hit 6 h, miss
 1 h). The lookups go out one a second at most; a 429 waits its Retry-After (60 s without one),
 and after three 429s the lookup fails (no podping, nothing cached).
 

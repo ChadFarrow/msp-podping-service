@@ -147,7 +147,8 @@ export class WeeklyCheck {
   }
 
   private arm(): void {
-    // A run ends long before the next slot: show time stops it at the latest. Short timers: one long one drifts, and nothing would show that it was lost.
+    // Short timers: one long one drifts, and nothing would show that it was lost. (A run never lasts
+    // until the next slot: show time ends it at the latest.)
     this.setTimer(() => this.tick(), Math.min(TICK_MS, Math.max(1000, this.slot - this.now())));
   }
 

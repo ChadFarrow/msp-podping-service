@@ -1,7 +1,7 @@
 // Run: npm test (compiles, then node --test over dist)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { albumFeedUrl, albumFromEvent } from './wavlake-album.js';
+import { albumFeedUrl, albumFromEvent, naddrNames } from './wavlake-album.js';
 import { GANGLIO, GANGLIO_FEED_URL, MAKE_MY_DAY, TEST_PUBKEY, albumEvent, signEvent } from './nostr.test-helper.js';
 
 const UUID = '0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8';
@@ -138,4 +138,19 @@ test('the podcast:guid comes from the i tag, and only when it is a UUID', () => 
     assert.ok(v.ok, 'a bad i tag does not drop the album');
     assert.equal(v.album.podcastGuid, null, bad);
   }
+});
+
+test('naddrNames knows a release by its naddr, in any order of its parts, and nothing else', () => {
+  const naddr = (url: string): string => url.split('/').at(-1) as string;
+  const ganglio = { pubkey: GANGLIO.pubkey, uuid: '37503721-4c31-4ada-8b5d-be9d06744ce7' };
+  assert.equal(naddrNames(naddr(GANGLIO_FEED_URL), ganglio), true);
+  assert.equal(naddrNames(naddr(MAKE_MY_DAY.feedUrl), MAKE_MY_DAY), true);
+  // "Hard Feelings", as Podcast Index holds it (2026-12-26): the kind first, then the author, then d.
+  const hard = 'naddr1qvzqqqy9tvpzqlmcg90savymjth3hfzff538kyecgxq45458ljjmy33q3jm6qhl7qqjrsdpkx9jxydr994jxgdtp956rgde395uxgc3n95cnxdfsv56r2de5xgux2wkl6tt';
+  const album = { pubkey: '7f78415f0eb09b92ef1ba4494d227b133841815a5687fca5b246208cb7a05ffe', uuid: '8461db4e-dd5a-4471-8db3-1350e457428e' };
+  assert.equal(naddrNames(hard, album), true);
+  assert.equal(naddrNames(hard, ganglio), false);
+  assert.equal(naddrNames(hard, { ...album, pubkey: ganglio.pubkey }), false);
+  assert.equal(naddrNames(hard.replace('6tt', '6tq'), album), false);
+  for (const bad of ['', 'naddr1', 'naddr1qqqq', album.uuid]) assert.equal(naddrNames(bad, album), false, bad);
 });

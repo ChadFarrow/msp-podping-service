@@ -9,7 +9,7 @@
  * `podcasts/byguid` with the release's podcast:guid (its `i` tag) first, then
  * `podcasts/byfeedurl` for each known form. A URL is used only when it is on
  * wavlake.com (or a subdomain) and names this album: a path segment equal to its
- * UUID, or exactly its naddr URL. No match: no podping, one log line.
+ * UUID, or an naddr of it. No match: no podping, one log line.
  *
  * The podping goes to hivepinger on 127.0.0.1:8000 in this container (the
  * pusher's backend, the same as MSP's podpings, signed by HIVE_ACCOUNT_NAME),
@@ -31,7 +31,7 @@
  *
  * Never throws: every error is logged, and the album is skipped.
  */
-import type { WavlakeAlbum } from './wavlake-album.js';
+import { naddrNames, type WavlakeAlbum } from './wavlake-album.js';
 import { PI_API_BASE, piAuthHeaders } from './podcast-index.js';
 import { logText } from './log-text.js';
 import { USER_AGENT } from './user-agent.js';
@@ -114,7 +114,8 @@ function isWavlakeHost(url: string): boolean {
 export function namesAlbum(url: string, album: WavlakeAlbum): boolean {
   if (url === album.feedUrl) return true;
   if (!isWavlakeHost(url)) return false;
-  return new URL(url).pathname.split('/').includes(album.uuid);
+  const parts = new URL(url).pathname.split('/');
+  return parts.includes(album.uuid) || parts.some((p) => naddrNames(p, album));
 }
 
 /** The forms in which Podcast Index stores Wavlake album feeds, most common first. */
