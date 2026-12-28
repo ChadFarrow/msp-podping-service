@@ -2,7 +2,7 @@
 
 This file tells you what runs automatically in this repo and how to run it on a different machine. Use it if you move a job off GitHub Actions.
 
-The services themselves run on Railway. GitHub Actions runs a health check, builds the viewer's image, and tests each PR (`checks.yml`).
+The podping sender (pusher and consumer) runs on Railway. The viewer runs on Chad's own server since 2026-12-28; its old copy on Railway is the way back until at least 2027-01-11. GitHub Actions runs a health check, builds the viewer's image, and tests each PR (`checks.yml`).
 
 ## The viewer's image
 
@@ -12,7 +12,7 @@ The services themselves run on Railway. GitHub Actions runs a health check, buil
 | Starts when | A merge to `main` changes `viewer/`. Also by hand (Actions tab, "Viewer image", Run workflow). A PR that changes `viewer/` builds and tests the image, and does not publish it. |
 | Result | `ghcr.io/chadfarrow/msp-podping-viewer:main`, and `:sha-<commit>` for each build |
 | Fails when | The build fails, or the image does not start next to an empty Postgres. Then nothing is published. |
-| Who uses it | The new server (private repo `chadf-server`), which looks every 2 minutes. Railway does not. |
+| Who uses it | Chad's own server (private repo `chadf-server`), which looks every 2 minutes. The old copy on Railway does not: Railway builds its own. |
 | Secrets | None. It uses the run's own `GITHUB_TOKEN`. |
 
 The same build on your own machine: `docker build -t msp-podping-viewer viewer`
@@ -22,11 +22,11 @@ The same build on your own machine: `docker build -t msp-podping-viewer viewer`
 | Item | Value |
 |---|---|
 | Workflow file | `.github/workflows/viewer-health.yml` |
-| Starts when | 2 times each hour, at :17 and :47. Also by hand. |
+| Starts when | The plan says 2 times each hour, at :17 and :47. GitHub starts it only about every 6 hours. Also by hand. |
 | Runs | One `curl` to `https://pp.musicsideproject.com/health` |
 | Fails when | `/health` answers with an error (for example 503 when the collector falls behind), after 3 retries |
-| New server | A second job reads `/health` at the address in the repo secret `VIEWER_NEW_ADDRESS` (for example `http://192.0.2.1`). With no such secret it does nothing. It prints the status code only, because the log is public. |
-| Secrets | `VIEWER_NEW_ADDRESS`, only while the new server has no name of its own |
+| Second job | `new-server` read the new server before the name pointed there. Its secret is deleted, so it does nothing now. Take it out together with the old copy on Railway. |
+| Secrets | None |
 
 When a scheduled run fails, GitHub sends an email to the person who last changed the schedule. That email is the alert. If you move the check, you must make a different alert.
 

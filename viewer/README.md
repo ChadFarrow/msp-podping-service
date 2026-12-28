@@ -1,11 +1,12 @@
 # Podping Viewer (backend)
 
-Standalone Railway service: tails the Hive podping firehose into Postgres,
+Standalone service: tails the Hive podping firehose into Postgres,
 enriches feeds via Podcast Index, and serves a search + live-SSE API.
 
-The UI (separate plan) will live at **pp.musicsideproject.com**.
+It serves the UI at **pp.musicsideproject.com**. Since 2026-12-28 it runs on Chad's own server (private repo
+`chadf-server`). The old copy on Railway stays as the way back until at least 2027-01-11.
 
-## Railway setup
+## Railway setup (the old copy)
 1. New service in the existing project, **root directory = `viewer/`**.
 2. Add the **Postgres** plugin; Railway injects `DATABASE_URL`.
 3. Set service variables:
@@ -60,13 +61,11 @@ answers with 400.
 
 ## Staying up
 
-`.github/workflows/viewer-health.yml` reads `/health` twice an hour, and GitHub emails a failed
+`.github/workflows/viewer-health.yml` reads `/health` about every 6 hours (its plan says twice an hour, but
+GitHub starts it less often), and GitHub emails a failed
 run to whoever last changed its schedule. A new process answers 200 until its grace period
 (`HEALTH_MAX_LAG_SECONDS`) runs out. It can answer 503 for a while after an outage, until the
 collector has caught up.
-
-While the move to Chad's own server runs, a second job of that workflow reads the new address too
-(`RUNNING.md`).
 
 A connection to Postgres can drop at any time, so nothing here may rely on it staying up. A
 `pool.connect()` client needs `guardCheckedOutClient()`, or a drop during a query kills the
@@ -87,7 +86,7 @@ database on 2026-12-19:
 | Titles and pictures, from Podcast Index | about 39 hours more (9,750 lookups an hour). Search, `/api/live` and the stream work before that |
 | Disk | 1.8 GB (the production database after a month), and up to 1 GB for Postgres's own log files |
 
-## Postgres memory & cost (the `pp_database` plugin)
+## Postgres memory & cost (the `pp_database` plugin on Railway)
 
 This DB is a disposable rolling ~30-day cache of podpings (re-derivable from Hive), so it
 can be RAM-capped aggressively. If its Railway memory/cost climbs, note:
