@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`msp-podping-service` does four related things across two Railway services:
+`msp-podping-service` does four related things in two services (the pusher and consumer on Railway, the viewer on Chad's own server since 2026-12-28):
 
 1. **Pusher** (original): receives HTTP podping requests from [MSP 2.0](https://github.com/ChadFarrow/MSP-2.0), validates a shared bearer token, and forwards to hivepinger, which broadcasts `podping` `custom_json` ops to the Hive blockchain. With `GOSSIP_SIGNING_KEY` set, each podping written to Hive is also broadcast on the podping **gossip network** by a bundled `gossip-writer` (see *Gossip Writer* below).
 2. **Consumer** (added later): tails the Hive blockchain for `pp_music_*` podpings (from *any* signer, not just MSP), and forwards them to [stablekraft-app](https://github.com/ChadFarrow/stablekraft-app) so it can refresh its music-feed database in near-real-time.
 3. **Wavlake relay listener** (in the consumer, since 2026-12-17): Wavlake sends no podpings, so the consumer also reads album releases (kind 34139, `t=album`) from `wss://relay.wavlake.com`. For each changed album it waits 2 h 5 min (Wavlake's cache can serve the old feed for 2 h), then makes stablekraft-app refresh it (by its naddr feed URL) and sends one podping (through hivepinger) for the URL that Podcast Index holds. Every Monday at 08:00 UTC it also compares each album's live payment block with Podcast Index and podpings the wrong ones, at most 30. **Read `docs/wavlake-relay.md` before you change any of it.**
-4. **Viewer** (`viewer/`, separate Railway service + `pp_database` Postgres plugin): tails the whole Hive podping firehose into Postgres, enriches feeds via Podcast Index, and serves a search + live-SSE API/UI (destined for `pp.musicsideproject.com`). It keeps a disposable ~30-day rolling cache of podpings. See `viewer/README.md` for its own deploy + tuning docs.
+4. **Viewer** (`viewer/`, a separate service with its own Postgres): tails the whole Hive podping firehose into Postgres, enriches feeds via Podcast Index, and serves a search + live-SSE API/UI at `pp.musicsideproject.com`. It keeps a disposable ~30-day rolling cache of podpings. See `viewer/README.md` for its own deploy + tuning docs.
 
-The pusher and consumer share **one container** (the Dockerfile/entrypoint at repo root). The viewer is a **second, independent Railway service** rooted at `viewer/` with its own Postgres plugin — it does not run in the pusher/consumer container.
+The pusher and consumer share **one container** (the Dockerfile/entrypoint at repo root). The viewer is a **second, independent service** rooted at `viewer/` with its own Postgres — it does not run in the pusher/consumer container.
 
 ## Architecture
 
@@ -68,7 +68,7 @@ The first three run in the background under a single bash entrypoint; `wait -n` 
 │   ├── src/index.ts        # Hive block stream → classifier → stablekraft-app HTTP poster
 │   ├── src/wavlake-*.ts    # Wavlake relay listener → stablekraft refresh + podping; the weekly check (docs/wavlake-relay.md)
 │   └── src/hive-history.ts # our own podpings, from the Hive account history
-├── viewer/                 # SEPARATE Railway service: Hive firehose → Postgres → search API/UI
+├── viewer/                 # SEPARATE service: Hive firehose → Postgres → search API/UI
 │   ├── package.json
 │   ├── src/                # collector/enricher/pruner/api workers, backfill.ts, config, db, schema.sql
 │   ├── ui/                 # static front-end assets
@@ -81,15 +81,16 @@ The first three run in the background under a single bash entrypoint; `wait -n` 
 
 ## Viewer Service & `pp_database` (Postgres memory/cost)
 
-**A move is prepared (2026-12-19, Chad's yes):** the viewer and a new, empty database go to Chad's own
-server (private repo `ChadFarrow/chadf-server`). `viewer-image.yml` publishes
+**Since 2026-12-28 Chad's own server serves `pp.musicsideproject.com`** (private repo
+`ChadFarrow/chadf-server`), with a database of its own. `viewer-image.yml` publishes
 `ghcr.io/chadfarrow/msp-podping-viewer:main` after each merge that changes `viewer/`, and that server
-swaps it in within about 2 minutes. Until the DNS of `pp.musicsideproject.com` changes, Railway serves
-the viewer and builds its own copy. So a change to `viewer/Dockerfile` or to an env variable of the
-viewer must work in both places.
+swaps it in within about 2 minutes. **The old viewer and its `pp_database` still run on Railway as the
+way back**, at least until 2027-01-11; then Chad decides. Do not stop or change them before that. Railway
+still builds its own copy after each merge, so a change to `viewer/Dockerfile` or to an env variable of
+the viewer must work in both places.
 
-The `viewer/` service and its `pp_database` Postgres plugin are a **separate Railway
-service** from the pusher/consumer container. The DB is a disposable ~30-day rolling cache
+The old copy on Railway, the `viewer/` service and its `pp_database` Postgres plugin, is a **separate
+Railway service** from the pusher/consumer container. The DB is a disposable ~30-day rolling cache
 of podpings (re-derivable from Hive), so it can be RAM-capped aggressively. Full detail lives
 in `viewer/README.md`; the load-bearing gotchas:
 
@@ -247,7 +248,8 @@ were on Hive and missing from gossip).
   `/proc/net/tcp`; the writer acknowledged the sends). ZMQ also reconnects by itself after a
   writer restart.
 - **Railway:** the pusher is project `podping`, service `msp-podping-service`. The *other*
-  service called `msp-podping-service` (project `pp.musicsideproject.com`) is the viewer.
+  service called `msp-podping-service` (project `pp.musicsideproject.com`) is
+  the old viewer, which visitors no longer reach.
 - **Production test (2026-11-05, passed):** run a local accept-all watcher
   (`podcastindexorg/podping-gossipwatcher:0.15.0` with an empty `TRUSTED_PUBLISHERS_FILE`;
   amd64 only, so on the Mac mini start Colima with `--vz-rosetta`), then send one podping for
@@ -354,7 +356,7 @@ If MSP still has the old token during the redeploy window, its podping calls wil
 
 ## Git Workflow
 
-- Main branch: `main`. Railway watches it: every push to `main` deploys **both** services (the pusher/consumer in project `podping` and the viewer in project `pp.musicsideproject.com`), a docs-only push too.
+- Main branch: `main`. Railway watches it: every push to `main` deploys **both** services (the pusher/consumer in project `podping` and the old viewer in project `pp.musicsideproject.com`), a docs-only push too. A push that changes `viewer/` also goes live on Chad's own server within minutes.
 - Work goes through a PR from a feature branch. `.github/workflows/checks.yml` runs `checks.sh` on each PR to `main` or `ui-batch`, and an agent merges its own PR only after the review gate says APPROVE (see *Review gate*).
 - Commit style: imperative tense, ending with the `Co-Authored-By:` line that Claude Code gives for Claude-assisted commits
 - Do not commit the bearer token or posting key; they live only on Railway
