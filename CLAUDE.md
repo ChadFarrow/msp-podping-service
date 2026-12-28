@@ -92,7 +92,8 @@ the viewer must work in both places.
 The old copy on Railway, the `viewer/` service and its `pp_database` Postgres plugin, is a **separate
 Railway service** from the pusher/consumer container. The DB is a disposable ~30-day rolling cache
 of podpings (re-derivable from Hive), so it can be RAM-capped aggressively. Full detail lives
-in `viewer/README.md`; the load-bearing gotchas:
+in `viewer/README.md`; the load-bearing gotchas (only those that name Railway or the container's RAM are about
+the old copy; the others are true on both servers):
 
 - **Railway's stock Postgres image ignores bare GUC names set as service Variables.**
   `shared_buffers`, `work_mem`, `maintenance_work_mem`, `effective_cache_size`,
@@ -356,7 +357,7 @@ If MSP still has the old token during the redeploy window, its podping calls wil
 
 ## Git Workflow
 
-- Main branch: `main`. Railway watches it: every push to `main` deploys **both** services (the pusher/consumer in project `podping` and the old viewer in project `pp.musicsideproject.com`), a docs-only push too. A push that changes `viewer/` also goes live on Chad's own server within minutes.
+- Main branch: `main`. Railway watches it: every push to `main` deploys **both** services (the pusher/consumer in project `podping` and the old viewer in project `pp.musicsideproject.com`), a docs-only push too. A push that changes a file in `viewer/`, also its README, goes live on Chad's own server within minutes, with a short restart of the viewer. So merge none from Wednesday 16:00 to Thursday 03:00 (New York; the show).
 - Work goes through a PR from a feature branch. `.github/workflows/checks.yml` runs `checks.sh` on each PR to `main` or `ui-batch`, and an agent merges its own PR only after the review gate says APPROVE (see *Review gate*).
 - Commit style: imperative tense, ending with the `Co-Authored-By:` line that Claude Code gives for Claude-assisted commits
 - Do not commit the bearer token or posting key; they live only on Railway
